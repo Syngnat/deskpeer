@@ -26,10 +26,11 @@ struct N4AgentSessionView: View {
     @State var upgradeSheet: N4AgentUpgradeSheet? = nil
     @State var previewFileTarget: AgentFileReference? = nil
     @State var pendingAnnotation: N4AgentPendingImageAnnotation? = nil
-    @State var autoFollowBottom: Bool = true
+    @State var stickyScroll = AgentStickyScrollState()
     @State private var pickedPhotoItems: [PhotosPickerItem] = []
     @State private var showFileImporter: Bool = false
     @State private var lastCuedPromptKey: String = ""
+    @State private var lastCrewNeedsYouCount: Int = 0
 
     private var chrome: SessionChromeSnapshot {
         chromeStore.chrome ?? SessionChromeSnapshot(from: engine.state)
@@ -69,11 +70,13 @@ struct N4AgentSessionView: View {
                     N4AgentWorkspaceHubView(
                         agentStore: agentStore,
                         onOpenConversation: { item in
+                            stickyScroll.resetToBottom()
                             agentStore.openHistory(item)
                             showWorkspaceHub = false
                         },
                         onNewChatInProject: { group in
                             if group.allowed {
+                                stickyScroll.resetToBottom()
                                 agentStore.selectWorkspace(group.path)
                                 agentStore.newConversation()
                                 showWorkspaceHub = false
@@ -96,12 +99,24 @@ struct N4AgentSessionView: View {
                             agentStore.requestHistory()
                         },
                         onSwitchMode: { agentStore.switchMode($0) },
-                        onNewConversation: { agentStore.newConversation() },
+                        onNewConversation: {
+                            stickyScroll.resetToBottom()
+                            agentStore.newConversation()
+                        },
                         onOpenTaskBoard: { showTaskBoardSheet = true },
-                        onOpenDiff: { showDiffSheet = true },
+                        onOpenDiff: {
+                            agentStore.clearGitDiffOverride()
+                            showDiffSheet = true
+                        },
                         onOpenReview: { showCrossReviewSheet = true },
                         onOpenHandoff: { showHandoffSheet = true },
-                        onOpenUpgradeSheet: { upgradeSheet = $0 },
+                        onOpenUpgradeSheet: { sheet in
+                            if sheet == .crew {
+                                agentStore.setCrewSheetOpen(true)
+                            } else {
+                                upgradeSheet = sheet
+                            }
+                        },
                         onExportMarkdown: exportTranscriptMarkdown,
                         onSelectApprovalPolicy: { agentStore.setApprovalPolicy($0) },
                         onEscalate: { kind in
@@ -109,18 +124,7 @@ struct N4AgentSessionView: View {
                         },
                         onDisconnect: onDisconnect
                     )
-                    if let banner = resolvedBanner(warning: snapshot.warning) {
-                        bannerView(text: banner.text, isError: banner.isError)
-                    }
-                    if let notice = agentState.cockpitNotice, !notice.isEmpty {
-                        cockpitNoticeBanner(text: notice)
-                    }
-                    if agentState.catalogLoaded && agentState.allowedRoots.isEmpty {
-                        emptyWorkspaceBanner
-                    }
-                    if let status = agentState.statusBanner, !status.isEmpty {
-                        statusBannerRow(text: status)
-                    }
+                    topBannersStack(warning: snapshot.warning)
                     if agentState.interactionMode == .pty {
                         N4AgentPtyView(
                             agentStore: agentStore,
@@ -130,6 +134,36 @@ struct N4AgentSessionView: View {
                         )
                     } else {
                         chatTimeline
+                        if agentState.activeCrew != nil {
+                            N4AgentCrewDockView(
+                                agentState: agentState,
+                                onOpenSheet: { agentStore.setCrewSheetOpen(true) },
+                                onInspectWorker: { agentStore.inspectCrewWorkerStream($0) },
+                                onBackToBrainStream: { agentStore.inspectCrewCoordinatorStream() },
+                                onSteerWorker: { worker in
+                                    agentStore.setCrewSteerTarget(dispatchId: worker.dispatchId, interrupt: agentState.steerInterrupt)
+                                },
+                                onPreviewDiffCwd: { wtPath in
+                                    agentStore.requestGitDiff(cwdOverride: wtPath)
+                                    showDiffSheet = true
+                                },
+                                onResolveGate: { gateId, res in
+                                    agentStore.resolveCrewGate(gateId: gateId, resolution: res)
+                                },
+                                onWorkerApprovalDecision: { worker, apId, dec, optId in
+                                    let tid = worker.backgroundTaskId.isEmpty ? worker.taskId : worker.backgroundTaskId
+                                    agentStore.sendApprovalDecision(approvalId: apId, decision: dec, taskId: tid, optionId: optId)
+                                },
+                                onWorkerQuestionAnswer: { worker, qId, ans, cancel in
+                                    let tid = worker.backgroundTaskId.isEmpty ? worker.taskId : worker.backgroundTaskId
+                                    agentStore.sendQuestionAnswer(questionId: qId, answers: ans, cancelled: cancel, taskId: tid)
+                                },
+                                onConfirmOrArmAction: { action in
+                                    _ = agentStore.confirmOrArmCrewAction(action)
+                                },
+                                onDismissFinished: { agentStore.dismissFinishedCrew() }
+                            )
+                        }
                         N4AgentChatComposer(
                             promptText: $promptText,
                             photoItems: $pickedPhotoItems,
@@ -169,13 +203,19 @@ struct N4AgentSessionView: View {
                             onSendNow: {
                                 let trimmed = promptText.trimmingCharacters(in: .whitespacesAndNewlines)
                                 if agentStore.sendPromptNow(trimmed) {
-                                    autoFollowBottom = true
+                                    stickyScroll.resetToBottom()
                                     if !trimmed.isEmpty { promptText = "" }
                                 }
                             },
                             onRemoveQueued: { agentStore.removeQueuedPrompt(at: $0) },
                             onClearQueue: { agentStore.clearQueuedPrompts() },
-                            onToggleWorktree: { agentStore.setUseWorktree($0) }
+                            onToggleWorktree: { agentStore.setUseWorktree($0) },
+                            onToggleCrewMode: { agentStore.setCrewModeEnabled($0) },
+                            onOpenCrewSheet: { agentStore.setCrewSheetOpen(true) },
+                            onToggleSteerInterrupt: { intr in
+                                agentStore.setCrewSteerTarget(dispatchId: agentState.steerTargetDispatchId, interrupt: intr)
+                            },
+                            onClearSteerTarget: { agentStore.setCrewSteerTarget(dispatchId: nil) }
                         )
                     }
                 }
@@ -193,10 +233,23 @@ struct N4AgentSessionView: View {
             N4AgentWorkspaceSheet(agentStore: agentStore)
                 .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showDiffSheet) {
+        .sheet(isPresented: $showDiffSheet, onDismiss: { agentStore.clearGitDiffOverride() }) {
             N4AgentDiffSheet(agentStore: agentStore) { path, line in
                 showDiffSheet = false
                 previewFileTarget = AgentFileReference(path: path, line: line)
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { agentState.crewSheetOpen },
+                set: { agentStore.setCrewSheetOpen($0) }
+            )
+        ) {
+            N4AgentCrewSheet(agentStore: agentStore) { cwd in
+                agentStore.setCrewSheetOpen(false)
+                agentStore.requestGitDiff(cwdOverride: cwd)
+                showDiffSheet = true
             }
             .presentationDetents([.medium, .large])
         }
@@ -240,6 +293,12 @@ struct N4AgentSessionView: View {
                 lastCuedPromptKey = cueKey
                 UINotificationFeedbackGenerator().notificationOccurred(.warning)
             }
+        }
+        .onChange(of: AgentCrewReducer.effectiveNeedsYouCount(agentState.activeCrew)) { nextCount in
+            if AgentCrewReducer.shouldTriggerNeedsYouHaptic(prevCount: lastCrewNeedsYouCount, nextCount: nextCount) {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            }
+            lastCrewNeedsYouCount = nextCount
         }
         .onChange(of: pickedPhotoItems) { items in
             guard !items.isEmpty else { return }

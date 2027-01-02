@@ -177,7 +177,7 @@ fun SessionScreen(
     val density = LocalDensity.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = viewModel.sessionController()
-    if (state.agentMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+    if (state.agentMode && engine != null && (state.phase == SessionPhase.CONNECTED || state.reconnectingAgent)) {
         N4AgentSessionScreen(viewModel = viewModel, engine = engine, onExit = onExit)
         return
     }

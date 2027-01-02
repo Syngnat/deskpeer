@@ -82,6 +82,11 @@ type agent struct {
 	agentWorkspaces             []protocol.AgentDiscoveredWorkspace
 	agentTaskMu                 sync.Mutex
 	agentTasks                  *agentTaskManager
+	crewMu                      sync.Mutex
+	crews                       *agentCrewManager
+	parkedPtyMu                 sync.Mutex
+	parkedPtys                  map[parkedAgentPtyKey]*agentManagedPTY
+	orchBinFn                   func() string
 	agentBgCtx                  context.Context
 	agentBgCancel               context.CancelFunc
 	agentDetectFn               func(context.Context, agentcli.Policy) []agentcli.DetectedAgent
@@ -341,6 +346,7 @@ type liveSession struct {
 	agentWarmRunner      *agentcli.Runner
 	agentWarmRunnerBusy  bool
 	agentPtyWriter       *agentPtyWriter
+	agentPtyManaged      *agentManagedPTY
 	agentPtyOps          []agentPtyOp
 	agentPtyRunning      bool
 	agentPtySeq          uint64
@@ -349,12 +355,16 @@ type liveSession struct {
 	agentPtyReqID        string
 	agentPtyAgentID      string
 	agentPtyCwd          string
+	agentPtyConvID       string
 	agentPtyRevoked      bool
-	agentRunInFlight     atomic.Bool
 	agentRunGen          uint64
-	agentActiveRunID     string
-	agentActiveRunGen    uint64
-	agentActiveRunDone   chan struct{}
+	agentActiveRuns      map[string]*activeSessionRun
+	agentWarmRunnerRunID string
+	agentTaskSubMu       sync.Mutex
+	agentFocusSeq        uint64
+	agentFocusAgentID    string
+	agentFocusConvID     string
+	agentFocusRunID      string
 	agentCancelledRuns   map[string]struct{}
 	agentCancelledOrder  []string
 	agentPendingRuns     map[string]context.CancelFunc
@@ -422,11 +432,11 @@ type liveSession struct {
 	transportState           sessionTransportState
 	captureCache             sessionVideoCaptureCache
 	iceCreds                 client.ICECredentials
-	videoSettings          atomic.Pointer[protocol.VideoSettings]
-	videoSettingsMon       atomic.Int32 // monitor ID the stored videoSettings were normalized for
-	videoSettingsWasNative atomic.Bool  // true when stored videoSettings matched monitor's native dimensions
-	videoSettingsNativeW   atomic.Int32
-	videoSettingsNativeH   atomic.Int32
+	videoSettings            atomic.Pointer[protocol.VideoSettings]
+	videoSettingsMon         atomic.Int32 // monitor ID the stored videoSettings were normalized for
+	videoSettingsWasNative   atomic.Bool  // true when stored videoSettings matched monitor's native dimensions
+	videoSettingsNativeW     atomic.Int32
+	videoSettingsNativeH     atomic.Int32
 	videoChanged             chan struct{}
 	urgentVideoRestart       atomic.Bool
 	videoBitrateScale        atomic.Uint32
@@ -471,63 +481,63 @@ type liveSession struct {
 	// pendingKeyframe records a PLI that arrived while the fresh encoder was
 	// still inside its settle window; it is served as soon as the window ends
 	// instead of waiting for the controller's next PLI round.
-	pendingKeyframe        atomic.Bool
-	pendingKeyframeMu      sync.Mutex
-	pendingKeyframeTimer   *time.Timer
-	videoFramesSent        atomic.Uint64
-	videoFrameAt           atomic.Int64
-	videoTracks            map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
-	videoSenders           map[protocol.VideoCodec]*webrtc.RTPSender
-	videoPacketizers       map[protocol.VideoCodec]*videostream.Packetizer
-	wireSeq                videoWireSeqTracker
-	videoCodec             atomic.Value
-	requestedVideoCodec    atomic.Value
-	videoCodecs            []protocol.VideoCodec
-	videoPolicyMu          sync.Mutex
-	activeCaptureBackend   atomic.Value
-	curtainGuard           curtainBlackFrameGuard
+	pendingKeyframe         atomic.Bool
+	pendingKeyframeMu       sync.Mutex
+	pendingKeyframeTimer    *time.Timer
+	videoFramesSent         atomic.Uint64
+	videoFrameAt            atomic.Int64
+	videoTracks             map[protocol.VideoCodec]*webrtc.TrackLocalStaticRTP
+	videoSenders            map[protocol.VideoCodec]*webrtc.RTPSender
+	videoPacketizers        map[protocol.VideoCodec]*videostream.Packetizer
+	wireSeq                 videoWireSeqTracker
+	videoCodec              atomic.Value
+	requestedVideoCodec     atomic.Value
+	videoCodecs             []protocol.VideoCodec
+	videoPolicyMu           sync.Mutex
+	activeCaptureBackend    atomic.Value
+	curtainGuard            curtainBlackFrameGuard
 	disableNativeCapture    atomic.Bool
 	nativeCaptureFallbackAt atomic.Int64
 	nativeCapturePermanent  atomic.Bool
 	nativeCaptureRetryCount atomic.Int32
 	disableNativeEncoder    atomic.Bool
-	hevc444TrackNegotiated atomic.Bool
-	remoteVideoCaps        *protocol.VideoCodecCapabilities
-	localVideoCaps         *protocol.VideoCodecCapabilities
-	fecSender              *session.VideoFECSender
-	fecFrameID             atomic.Uint32
-	videoPacketPool        *videostream.PacketPool
-	nativeCtrl             nativeVideoControl
-	gamepads               sessionGamepadManager
-	videoMidStreamStalls   atomic.Int32
-	encoderSpeedDowngrades atomic.Int32
-	disabledEncoderMu      sync.Mutex
-	disabledEncoders       map[string]bool
-	ffmpegPath             string
-	lastInputError         atomic.Int64
-	lastPointerSeq         atomic.Uint64
-	localPreemptUntil      atomic.Int64
-	lastRemoteMouseAt      atomic.Int64
-	lastCursorTrackAt      atomic.Int64
-	cursorTrackStale       atomic.Bool
-	cursorPosFn            func() (float64, float64, bool)
-	screenshotInFlight     atomic.Bool
-	lastMCPInputAuditNs    atomic.Int64
-	lastShotMu             sync.Mutex
-	lastShotMonitorID      int
-	lastShotRGBA           *image.RGBA
-	guardrailMu            sync.Mutex
-	guardrailAt            time.Time
-	guardrailPolicy        hostsession.MCPGuardrailPolicy
-	fgWinAt                time.Time
-	fgWinCached            protocol.UIWindowInfo
-	fgWinCachedOK          bool
-	lastGuardrailBlock     atomic.Int64
-	controlSendMu          sync.Mutex
-	cursorTrackMu          sync.Mutex
-	lastCursorX            float64
-	lastCursorY            float64
-	hasLastCursor          bool
+	hevc444TrackNegotiated  atomic.Bool
+	remoteVideoCaps         *protocol.VideoCodecCapabilities
+	localVideoCaps          *protocol.VideoCodecCapabilities
+	fecSender               *session.VideoFECSender
+	fecFrameID              atomic.Uint32
+	videoPacketPool         *videostream.PacketPool
+	nativeCtrl              nativeVideoControl
+	gamepads                sessionGamepadManager
+	videoMidStreamStalls    atomic.Int32
+	encoderSpeedDowngrades  atomic.Int32
+	disabledEncoderMu       sync.Mutex
+	disabledEncoders        map[string]bool
+	ffmpegPath              string
+	lastInputError          atomic.Int64
+	lastPointerSeq          atomic.Uint64
+	localPreemptUntil       atomic.Int64
+	lastRemoteMouseAt       atomic.Int64
+	lastCursorTrackAt       atomic.Int64
+	cursorTrackStale        atomic.Bool
+	cursorPosFn             func() (float64, float64, bool)
+	screenshotInFlight      atomic.Bool
+	lastMCPInputAuditNs     atomic.Int64
+	lastShotMu              sync.Mutex
+	lastShotMonitorID       int
+	lastShotRGBA            *image.RGBA
+	guardrailMu             sync.Mutex
+	guardrailAt             time.Time
+	guardrailPolicy         hostsession.MCPGuardrailPolicy
+	fgWinAt                 time.Time
+	fgWinCached             protocol.UIWindowInfo
+	fgWinCachedOK           bool
+	lastGuardrailBlock      atomic.Int64
+	controlSendMu           sync.Mutex
+	cursorTrackMu           sync.Mutex
+	lastCursorX             float64
+	lastCursorY             float64
+	hasLastCursor           bool
 	// inputGateOpen tracks the input gate's last state so closing it (pause,
 	// local preempt, permission change) releases held keys/buttons exactly once
 	// instead of leaving modifiers stuck down (L-131).
@@ -544,6 +554,12 @@ func Main() {
 // Run executes the DeskPeer host agent CLI/daemon with the given argument slice
 // (excluding argv[0] and any leading "--agent" wrapper flag).
 func Run(rawArgs []string) {
+	if len(rawArgs) > 0 {
+		switch strings.TrimSpace(rawArgs[0]) {
+		case "orch", "--orch":
+			os.Exit(agentcli.RunOrchSubcommand(rawArgs[1:], os.Environ(), os.Stdout, os.Stderr))
+		}
+	}
 	enablePerMonitorDPIAwareness()
 	args, configPath, err := parseAgentArgs(rawArgs)
 	if err != nil {
@@ -556,6 +572,9 @@ func Run(rawArgs []string) {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "deskpeer-agent:", err)
 		os.Exit(2)
+	}
+	if len(args) > 0 && (args[0] == "orch" || args[0] == "--orch") {
+		os.Exit(agentcli.RunOrchSubcommand(args[1:], os.Environ(), os.Stdout, os.Stderr))
 	}
 	if cliWoLRelay {
 		_ = os.Setenv("DESKPEER_WOL_RELAY", "1")

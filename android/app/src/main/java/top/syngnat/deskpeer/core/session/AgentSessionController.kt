@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.serialization.decodeFromString
 import top.syngnat.deskpeer.core.model.AgentApprovalRequest
+import top.syngnat.deskpeer.core.model.AgentCrewWorker
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.model.AgentHostEntry
 import top.syngnat.deskpeer.core.model.AgentManagePayload
@@ -23,8 +24,10 @@ internal class AgentSessionController(
     private val sendRaw: (ByteArray) -> Boolean,
     private val postDelayedMain: (Long, () -> Unit) -> Unit,
     initialSnapshot: AgentSessionSnapshot? = null,
+    private val initialPersistedSession: AgentPersistedSession? = null,
     private val genericErrorMessage: () -> String = { "AI Agent error." },
     private val channelClosedErrorMessage: () -> String = { "Agent channel is not ready." },
+    private val reconnectingStatusMessage: () -> String = { AgentStreamReducer.RECONNECTING_TASK_STATUS },
     private val promptTooLargeErrorMessage: () -> String = { "Message exceeds the single-frame limit (58 KB)." },
     private val workspaceRequiredErrorMessage: () -> String = { "Select an allowed workspace directory first." },
     private val agentUnavailableErrorMessage: () -> String = { "Selected AI Agent is not available." },
@@ -34,6 +37,7 @@ internal class AgentSessionController(
     private val agentBufferedAmount: () -> Long = { 0L },
     private val resolveErrorCode: (String?) -> String? = { null },
     private val onApprovalRequested: ((AgentApprovalRequest) -> Unit)? = null,
+    private val onSessionContextChanged: ((AgentPersistedSession) -> Unit)? = null,
 ) {
     private val lock = Any()
     private val stateFlow = MutableStateFlow(AgentStreamReducer.fromSnapshot(initialSnapshot))
@@ -55,15 +59,40 @@ internal class AgentSessionController(
     private var ptyPublishScheduledGen = -1L
 
     private var catalogRequested = false
+    private var awaitingFreshCatalog = false
     private var pendingCatalogRequestId: String? = null
     private var pendingListDirsRequestId: String? = null
     private var pendingHostBrowseRequestId: String? = null
     private var pendingHistoryLoadRequestId: String? = null
+    private var pendingTaskSubscribeRequestId: String? = null
     private var pendingAddRootRequestId: String? = null
     private var pendingAddRootPath: String? = null
     private val cancelledUploadIds = HashSet<String>()
     private val artifactAssembler = AgentArtifactAssembler()
     private var lastSnapshotRequestId: String? = null
+    private var lastEmittedContext: AgentPersistedSession? = null
+
+    private fun maybeEmitContextChanged(st: AgentSessionState) {
+        val cb = onSessionContextChanged ?: return
+        if (!st.catalogLoaded) return
+        val nextCtx = AgentPersistedSession(
+            cwd = st.selectedCwd.trim(),
+            agentId = st.selectedAgentId.trim(),
+            conversationId = st.conversationId.trim(),
+        )
+        if (!nextCtx.isMeaningful) return
+        val shouldEmit = synchronized(lock) {
+            if (nextCtx != lastEmittedContext) {
+                lastEmittedContext = nextCtx
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldEmit) {
+            cb(nextCtx)
+        }
+    }
 
     fun exportSnapshot(): AgentSessionSnapshot = AgentStreamReducer.toSnapshot(stateFlow.value)
 
@@ -73,14 +102,15 @@ internal class AgentSessionController(
 
     fun onChannelOpen() {
         if (isClosed() || !isChannelOpen()) return
-        val catalogReqId = synchronized(lock) {
-            if (!stateFlow.value.catalogLoaded && !catalogRequested) {
+        val (catalogReqId, waitingForFreshCatalog) = synchronized(lock) {
+            if ((!stateFlow.value.catalogLoaded || awaitingFreshCatalog) && !catalogRequested) {
                 val id = Wire.newId()
                 catalogRequested = true
+                awaitingFreshCatalog = true
                 pendingCatalogRequestId = id
-                id
+                id to true
             } else {
-                null
+                null to awaitingFreshCatalog
             }
         }
         if (catalogReqId != null) {
@@ -102,7 +132,10 @@ internal class AgentSessionController(
                     )
                 }
             }
+            // Wait for the fresh catalog response before auto-opening PTY or resubscribing on connect/reconnect.
+            return
         }
+        if (waitingForFreshCatalog) return
         val cur = stateFlow.value
         val shouldOpenPty = synchronized(lock) {
             cur.catalogLoaded &&
@@ -115,6 +148,9 @@ internal class AgentSessionController(
             openPtyInternal(cur)
         }
         if (cur.catalogLoaded) {
+            if (cur.supportsCrew) {
+                requestCrewList()
+            }
             if (cur.supportsTasks && cur.activeTaskId.isNotBlank()) {
                 subscribeTask(cur.activeTaskId, cur.lastTaskSeq)
             } else if (cur.conversationId.isNotBlank() && cur.activeTaskId.isBlank() && !cur.isRunning) {
@@ -135,17 +171,20 @@ internal class AgentSessionController(
             ptyGeneration++
             ptyPublishScheduledGen = -1L
             catalogRequested = false
+            awaitingFreshCatalog = true
             pendingCatalogRequestId = null
             pendingListDirsRequestId = null
             pendingHostBrowseRequestId = null
             pendingHistoryLoadRequestId = null
+            pendingTaskSubscribeRequestId = null
             pendingAddRootRequestId = null
             pendingAddRootPath = null
             lastSnapshotRequestId = null
             artifactAssembler.clear()
         }
         val err = channelClosedErrorMessage()
-        stateFlow.update { AgentStreamReducer.onChannelClosed(it, err) }
+        val reconnectingMsg = reconnectingStatusMessage()
+        stateFlow.update { AgentStreamReducer.onChannelClosed(it, err, reconnectingMsg) }
     }
 
     fun onSendFailed(payload: ByteArray, channelClosed: Boolean) {
@@ -157,7 +196,9 @@ internal class AgentSessionController(
             Wire.json.decodeFromString<AgentMessage>(String(payload, Charsets.UTF_8))
         }.getOrNull()
         when (msg?.type?.trim()?.lowercase()) {
-            Wire.AGENT_MSG_RUN -> {
+            Wire.AGENT_MSG_RUN,
+            Wire.AGENT_MSG_CREW_START,
+            -> {
                 val failedRunId = msg.runId
                 stateFlow.update { curState ->
                     curState.copy(
@@ -417,6 +458,7 @@ internal class AgentSessionController(
                 val prev = stateFlow.value
                 val addedRoot = synchronized(lock) {
                     catalogRequested = false
+                    awaitingFreshCatalog = false
                     pendingCatalogRequestId = null
                     val pendingPath = pendingAddRootPath
                     val pendingReq = pendingAddRootRequestId
@@ -445,8 +487,10 @@ internal class AgentSessionController(
                         defaultErrorMessage = genericErrorMessage(),
                         resolveErrorCode = resolveErrorCode,
                         preferredAddedRoot = addedRoot,
+                        persistedSession = if (!it.catalogLoaded) initialPersistedSession else null,
                     )
                 }
+                maybeEmitContextChanged(next)
                 if (next.interactionMode == AgentInteractionMode.PTY) {
                     val contextChanged = (prev.selectedAgentId.isNotBlank() && prev.selectedAgentId != next.selectedAgentId) ||
                         (prev.selectedCwd.isNotBlank() && !pathsEqual(prev.selectedCwd, next.selectedCwd))
@@ -460,8 +504,25 @@ internal class AgentSessionController(
                         }
                     }
                 }
-                if (next.supportsTasks && next.activeTaskId.isNotBlank() && prev.activeTaskId == next.activeTaskId) {
+                if (next.supportsCrew) {
+                    requestCrewList()
+                }
+                val hadPrevActiveTask = prev.activeTaskId.isNotBlank() || !prev.activeRunId.isNullOrBlank()
+                if (next.supportsTasks && next.activeTaskId.isNotBlank()) {
+                    if (!prev.catalogLoaded &&
+                        next.conversationId.isNotBlank() &&
+                        next.lastTaskSeq == 0L &&
+                        next.messages.none { it.id.startsWith("hist-") }
+                    ) {
+                        reloadActiveConversationHistory(next)
+                    }
                     subscribeTask(next.activeTaskId, next.lastTaskSeq)
+                } else if (hadPrevActiveTask && !next.isRunning) {
+                    if (next.conversationId.isNotBlank()) {
+                        reloadActiveConversationHistory(next)
+                    } else if (next.supportsTasks && prev.activeTaskId.isNotBlank()) {
+                        subscribeTask(prev.activeTaskId, prev.lastTaskSeq)
+                    }
                 } else if (next.conversationId.isNotBlank() && next.activeTaskId.isBlank() && !next.isRunning) {
                     reloadActiveConversationHistory(next)
                 }
@@ -567,11 +628,35 @@ internal class AgentSessionController(
                     }
                     return
                 }
-                val ignored = incomingRunId != null &&
-                    (incomingRunId in prev.discardedRunIds || (prev.activeRunId != null && incomingRunId != prev.activeRunId))
-                if (ignored) return
-                stateFlow.update {
+                val crewCoordTaskId = prev.activeCrew?.coordinatorTaskId?.takeIf { it.isNotBlank() }
+                val matchesCrewCoordinator = crewCoordTaskId != null &&
+                    (incomingRunId == crewCoordTaskId || msg.taskId == crewCoordTaskId)
+                val isReplay = msg.replay == true
+                val matchesReplayTask = isReplay && !msg.taskId.isNullOrBlank() && msg.taskId == prev.activeTaskId
+                val wasForegroundEvent = if (isReplay) {
+                    matchesReplayTask || (prev.activeRunId != null && (incomingRunId == null || incomingRunId == prev.activeRunId || matchesCrewCoordinator))
+                } else {
+                    val isDiscarded = incomingRunId != null && incomingRunId in prev.discardedRunIds
+                    val matchesActiveRun = prev.activeRunId != null && (incomingRunId == null || incomingRunId == prev.activeRunId)
+                    val matchesActiveTask = prev.activeTaskId.isNotBlank() && msg.taskId == prev.activeTaskId && prev.activeRunId != null
+                    !isDiscarded && (matchesActiveRun || matchesActiveTask || matchesCrewCoordinator)
+                }
+                val nextAfterEvent = stateFlow.updateAndGet {
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
+                }
+                if (wasForegroundEvent && (kind == Wire.AGENT_EVENT_SESSION_INIT || kind == Wire.AGENT_EVENT_TURN_DONE)) {
+                    maybeEmitContextChanged(nextAfterEvent)
+                }
+                if (!wasForegroundEvent) {
+                    val matchedBgTask = AgentBackgroundReattach.findDetachedRun(prev.detachedRuns, incomingRunId, msg.taskId) != null ||
+                        prev.tasks.any { t ->
+                            (!msg.taskId.isNullOrBlank() && (t.taskId == msg.taskId || t.runId == msg.taskId)) ||
+                                (incomingRunId != null && (t.runId == incomingRunId || t.taskId == incomingRunId))
+                        }
+                    if (kind == Wire.AGENT_EVENT_TURN_DONE && matchedBgTask) {
+                        refreshHistory()
+                    }
+                    return
                 }
                 if (kind == Wire.AGENT_EVENT_APPROVAL_REQUEST) {
                     msg.event?.approval?.let { req -> onApprovalRequested?.invoke(req) }
@@ -655,15 +740,20 @@ internal class AgentSessionController(
                     if (matchesHostBrowse) {
                         pendingHostBrowseRequestId = null
                     }
+                    val matchesTaskSubscribe = incomingReq != null && incomingReq == pendingTaskSubscribeRequestId
+                    if (matchesTaskSubscribe) {
+                        pendingTaskSubscribeRequestId = null
+                    }
                     AgentErrorMatch(
                         matchesPty = matchesPty,
                         matchesListDirs = matchesListDirs,
                         matchesCatalog = matchesCatalog,
                         matchesAddRoot = matchesAddRoot,
                         matchesHostBrowse = matchesHostBrowse,
+                        matchesTaskSubscribe = matchesTaskSubscribe,
                     )
                 }
-                stateFlow.update {
+                val afterErr = stateFlow.updateAndGet {
                     AgentStreamReducer.reduce(
                         state = it,
                         message = msg,
@@ -672,13 +762,57 @@ internal class AgentSessionController(
                         errorMatch = match,
                     )
                 }
+                if (msg.errorCode.equals("task_not_found", ignoreCase = true)) {
+                    val shouldReloadHist = synchronized(lock) { pendingHistoryLoadRequestId == null } &&
+                        afterErr.conversationId.isNotBlank() &&
+                        !afterErr.isRunning &&
+                        afterErr.messages.none { it.id.startsWith("hist-") }
+                    if (shouldReloadHist) {
+                        reloadActiveConversationHistory(afterErr)
+                    }
+                }
             }
             else -> {
-                stateFlow.update {
+                if (msg.type.trim().equals(Wire.AGENT_MSG_TASK_SUBSCRIBED, ignoreCase = true)) {
+                    synchronized(lock) {
+                        val incomingReq = msg.requestId?.takeIf { it.isNotBlank() }
+                        if (incomingReq == null || incomingReq == pendingTaskSubscribeRequestId) {
+                            pendingTaskSubscribeRequestId = null
+                        }
+                    }
+                }
+                val prevApprovalIds = stateFlow.value.activeCrew?.workers
+                    ?.mapNotNull { it.pendingApproval?.takeIf { ap -> ap.decision.isBlank() }?.id }
+                    ?.toSet()
+                    .orEmpty()
+                val next = stateFlow.updateAndGet {
                     AgentStreamReducer.reduce(it, msg, genericErrorMessage(), resolveErrorCode)
                 }
                 val lowerType = msg.type.trim().lowercase()
-                if ((lowerType == Wire.AGENT_MSG_GIT_REVERT_RESULT || lowerType == Wire.AGENT_MSG_ROLLBACK_RESULT) &&
+                if (lowerType == Wire.AGENT_MSG_TASK_SUBSCRIBED) {
+                    maybeEmitContextChanged(next)
+                    val subscribedTask = msg.task
+                    val shouldReloadHist = synchronized(lock) { pendingHistoryLoadRequestId == null } &&
+                        subscribedTask != null &&
+                        AgentBackgroundReattach.isTerminalTaskStatus(subscribedTask.status) &&
+                        next.conversationId.isNotBlank() &&
+                        !next.isRunning
+                    if (shouldReloadHist) {
+                        reloadActiveConversationHistory(next)
+                    }
+                }
+                if (lowerType == Wire.AGENT_MSG_CREW_SNAPSHOT) {
+                    next.activeCrew?.workers?.forEach { w ->
+                        val ap = w.pendingApproval
+                        if (ap != null && ap.id.isNotBlank() && ap.decision.isBlank() && ap.id !in prevApprovalIds) {
+                            onApprovalRequested?.invoke(ap)
+                        }
+                    }
+                    if (next.activeCrew?.status.equals(Wire.AGENT_CREW_STATUS_APPLIED, ignoreCase = true)) {
+                        requestGitStatus()
+                        if (next.gitDiff != null) requestGitDiff()
+                    }
+                } else if ((lowerType == Wire.AGENT_MSG_GIT_REVERT_RESULT || lowerType == Wire.AGENT_MSG_ROLLBACK_RESULT) &&
                     msg.ok != false &&
                     stateFlow.value.gitDiff != null
                 ) {
@@ -705,10 +839,8 @@ internal class AgentSessionController(
             return
         }
         val changed = target.id != prev.selectedAgentId
-        if (changed && prev.isRunning) {
-            cancelAgentRun()
-        }
         val next = stateFlow.updateAndGet { AgentStreamReducer.onSelectAgent(it, agentId) }
+        maybeEmitContextChanged(next)
         val shouldResetPty = changed && (
             synchronized(lock) { ptyOpenActive } ||
                 prev.interactionMode == AgentInteractionMode.PTY ||
@@ -720,7 +852,10 @@ internal class AgentSessionController(
             resetAndClosePtyState()
         }
         if (changed) {
-            synchronized(lock) { pendingHistoryLoadRequestId = null }
+            synchronized(lock) {
+                pendingHistoryLoadRequestId = null
+                pendingTaskSubscribeRequestId = null
+            }
             refreshHistory()
         }
         if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
@@ -753,20 +888,21 @@ internal class AgentSessionController(
         val trimmed = cwd.trim()
         if (trimmed.isEmpty()) return
         val changed = !pathsEqual(trimmed, prev.selectedCwd)
-        if (changed && prev.isRunning) {
-            cancelAgentRun()
-        }
         if (changed) {
             synchronized(lock) { pendingHistoryLoadRequestId = null }
             cancelPendingUploadsOnHost(prev.pendingAttachments)
         }
         val next = stateFlow.updateAndGet { AgentStreamReducer.onSelectWorkspace(it, trimmed) }
+        maybeEmitContextChanged(next)
         val shouldResetPty = changed && (next.interactionMode == AgentInteractionMode.PTY || synchronized(lock) { ptyOpenActive } || prev.ptyExited)
         if (shouldResetPty) {
             resetAndClosePtyState()
         }
         if (changed) {
-            synchronized(lock) { pendingHistoryLoadRequestId = null }
+            synchronized(lock) {
+                pendingHistoryLoadRequestId = null
+                pendingTaskSubscribeRequestId = null
+            }
             refreshHistory()
         }
         if (shouldResetPty && next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
@@ -1011,6 +1147,24 @@ internal class AgentSessionController(
         if (isClosed()) return false
         val trimmed = prompt.trim()
         val cur = stateFlow.value
+        val slashCrewGoal = AgentCrewReducer.parseCrewSlashGoal(trimmed)
+        if (slashCrewGoal != null && slashCrewGoal.isEmpty() && overrideAttachments == null && !cur.hasReadyAttachments) {
+            stateFlow.update { it.copy(crewModeEnabled = true, crewSheetOpen = true, error = null) }
+            return true
+        }
+        if (slashCrewGoal == null && !cur.steerTargetDispatchId.isNullOrBlank() && cur.activeCrew != null) {
+            if (trimmed.isEmpty()) return false
+            val sent = sendCrewMessage(
+                prompt = trimmed,
+                dispatchId = cur.steerTargetDispatchId,
+                interrupt = cur.steerInterrupt,
+                crewId = cur.activeCrew.crewId,
+            )
+            if (sent) {
+                stateFlow.update { it.copy(steerTargetDispatchId = null) }
+            }
+            return sent
+        }
         if (cur.isRunning) return false
         val pendingBeforeSend = cur.pendingAttachments
         val attachmentsToSend = if (overrideAttachments != null) {
@@ -1022,7 +1176,8 @@ internal class AgentSessionController(
             }
             cur.pendingAttachments.filter { it.ready && it.error.isNullOrBlank() }
         }
-        if (trimmed.isEmpty() && attachmentsToSend.isEmpty()) return false
+        val effectivePrompt = slashCrewGoal ?: trimmed
+        if (effectivePrompt.isEmpty() && attachmentsToSend.isEmpty()) return false
         val selected = cur.selectedAgent
         if (selected == null || !selected.isSelectable) {
             stateFlow.update {
@@ -1035,22 +1190,77 @@ internal class AgentSessionController(
             return false
         }
         val attachmentIds = attachmentsToSend.map { it.id }.filter { it.isNotBlank() }
+        val shouldStartCrew = slashCrewGoal != null ||
+            (cur.crewModeEnabled && !AgentCrewReducer.isCrewRunningOnThread(cur.activeCrew))
+        if (!shouldStartCrew && cur.crewModeEnabled && AgentCrewReducer.isCrewRunningOnThread(cur.activeCrew)) {
+            val activeCrewId = cur.activeCrew?.crewId.orEmpty()
+            val sent = sendCrewMessage(
+                prompt = effectivePrompt,
+                dispatchId = null,
+                interrupt = false,
+                crewId = activeCrewId,
+                attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
+            )
+            if (sent) {
+                val msgId = Wire.newId()
+                val userMsg = AgentChatMessage(
+                    id = "user-$msgId",
+                    role = AgentMessageRole.USER,
+                    text = effectivePrompt,
+                    attachments = attachmentsToSend,
+                    streaming = false,
+                )
+                stateFlow.update { st ->
+                    st.copy(
+                        messages = st.messages + userMsg,
+                        pendingAttachments = if (overrideAttachments == null) emptyList() else st.pendingAttachments,
+                        error = null,
+                    )
+                }
+            }
+            return sent
+        }
         val runId = Wire.newId()
-        val msg = AgentMessage(
-            type = Wire.AGENT_MSG_RUN,
-            requestId = Wire.newId(),
-            runId = runId,
-            agentId = selected.id,
-            cwd = cur.selectedCwd,
-            prompt = trimmed,
-            conversationId = cur.conversationId.ifEmpty { null },
-            mode = cur.selectedMode.ifEmpty { null },
-            model = cur.selectedModel.ifEmpty { null },
-            reasoningEffort = cur.selectedEffort.ifEmpty { null },
-            approvalPolicy = cur.approvalPolicy.ifEmpty { null },
-            attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
-            useWorktree = cur.useWorktree.takeIf { it },
-        )
+        val allowedPool = if (shouldStartCrew) {
+            AgentCrewReducer.sanitizeAllowedAgents(cur.crewAllowedAgents, cur.agents)
+        } else {
+            emptyList()
+        }
+        val msg = if (shouldStartCrew) {
+            AgentMessage(
+                type = Wire.AGENT_MSG_CREW_START,
+                requestId = Wire.newId(),
+                runId = runId,
+                taskId = runId,
+                agentId = selected.id,
+                cwd = cur.selectedCwd,
+                prompt = effectivePrompt,
+                conversationId = cur.conversationId.ifEmpty { null },
+                mode = cur.selectedMode.ifEmpty { null },
+                model = cur.selectedModel.ifEmpty { null },
+                reasoningEffort = cur.selectedEffort.ifEmpty { null },
+                approvalPolicy = cur.approvalPolicy.ifEmpty { null },
+                attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
+                allowedAgents = allowedPool.takeIf { it.isNotEmpty() },
+                maxParallel = AgentCrewReducer.clampMaxParallel(cur.crewMaxParallel),
+            )
+        } else {
+            AgentMessage(
+                type = Wire.AGENT_MSG_RUN,
+                requestId = Wire.newId(),
+                runId = runId,
+                agentId = selected.id,
+                cwd = cur.selectedCwd,
+                prompt = effectivePrompt,
+                conversationId = cur.conversationId.ifEmpty { null },
+                mode = cur.selectedMode.ifEmpty { null },
+                model = cur.selectedModel.ifEmpty { null },
+                reasoningEffort = cur.selectedEffort.ifEmpty { null },
+                approvalPolicy = cur.approvalPolicy.ifEmpty { null },
+                attachmentIds = attachmentIds.takeIf { it.isNotEmpty() },
+                useWorktree = cur.useWorktree.takeIf { it },
+            )
+        }
         val payload = encodeChecked(msg)
         if (payload == null) {
             stateFlow.update { it.copy(error = promptTooLargeErrorMessage()) }
@@ -1063,9 +1273,9 @@ internal class AgentSessionController(
         synchronized(lock) { pendingHistoryLoadRequestId = null }
         stateFlow.update {
             AgentStreamReducer.onPromptSubmitted(
-                state = it,
+                state = if (slashCrewGoal != null) it.copy(crewModeEnabled = true) else it,
                 runId = runId,
-                prompt = trimmed,
+                prompt = effectivePrompt,
                 attachments = attachmentsToSend,
                 clearPendingAttachments = overrideAttachments == null,
             )
@@ -1192,9 +1402,6 @@ internal class AgentSessionController(
             }
             return false
         }
-        if (prev.isRunning) {
-            cancelAgentRun()
-        }
         cancelPendingUploadsOnHost(prev.pendingAttachments)
         closePtyInternal()
         terminalScreen.reset()
@@ -1208,6 +1415,7 @@ internal class AgentSessionController(
                 ptyExitCode = null,
             )
         }
+        maybeEmitContextChanged(next)
         val convId = next.conversationId.trim()
         if (convId.isNotEmpty() && isChannelOpen()) {
             val reqId = Wire.newId()
@@ -1227,8 +1435,28 @@ internal class AgentSessionController(
                     if (pendingHistoryLoadRequestId == reqId) pendingHistoryLoadRequestId = null
                 }
             }
+            if (next.activeTaskId.isNotBlank() && next.isRunning) {
+                val subReqId = Wire.newId()
+                synchronized(lock) { pendingTaskSubscribeRequestId = subReqId }
+                val subSent = sendMessage(
+                    AgentMessage(
+                        type = Wire.AGENT_MSG_TASK_SUBSCRIBE,
+                        requestId = subReqId,
+                        taskId = next.activeTaskId,
+                        sinceSeq = 0L,
+                    ),
+                )
+                if (!subSent) {
+                    synchronized(lock) {
+                        if (pendingTaskSubscribeRequestId == subReqId) pendingTaskSubscribeRequestId = null
+                    }
+                }
+            }
         } else {
-            synchronized(lock) { pendingHistoryLoadRequestId = null }
+            synchronized(lock) {
+                pendingHistoryLoadRequestId = null
+                pendingTaskSubscribeRequestId = null
+            }
         }
         if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
             openPtyInternal(next)
@@ -1261,9 +1489,9 @@ internal class AgentSessionController(
 
     fun newAgentConversation() {
         if (isClosed()) return
-        synchronized(lock) { pendingHistoryLoadRequestId = null }
-        if (stateFlow.value.isRunning) {
-            cancelAgentRun()
+        synchronized(lock) {
+            pendingHistoryLoadRequestId = null
+            pendingTaskSubscribeRequestId = null
         }
         cancelPendingUploadsOnHost(stateFlow.value.pendingAttachments)
         closePtyInternal()
@@ -1274,6 +1502,7 @@ internal class AgentSessionController(
                 ptyTitle = "",
             )
         }
+        maybeEmitContextChanged(next)
         if (next.interactionMode == AgentInteractionMode.PTY && next.hasSelectableAgent && next.selectedCwd.isNotBlank()) {
             openPtyInternal(next)
         }
@@ -1394,8 +1623,10 @@ internal class AgentSessionController(
             return false
         }
         val cur = stateFlow.value
-        val resolvedTaskId = taskId?.takeIf { it.isNotBlank() } ?: cur.activeTaskId.ifBlank { null }
-        val resolvedRunId = runId?.takeIf { it.isNotBlank() } ?: cur.activeRunId
+        val explicitTaskId = taskId?.takeIf { it.isNotBlank() }
+        val resolvedTaskId = explicitTaskId ?: cur.activeTaskId.ifBlank { null }
+        val resolvedRunId = runId?.takeIf { it.isNotBlank() }
+            ?: if (explicitTaskId != null && explicitTaskId != cur.activeTaskId) explicitTaskId else cur.activeRunId
         val sent = sendMessage(
             AgentMessage(
                 type = Wire.AGENT_MSG_APPROVAL_DECISION,
@@ -1409,7 +1640,7 @@ internal class AgentSessionController(
         )
         if (sent) {
             stateFlow.update { st ->
-                st.copy(
+                val withMsgs = st.copy(
                     messages = st.messages.map { msg ->
                         val hasMatch = msg.pendingApproval?.id == approvalId || msg.approvals.any { it.id == approvalId }
                         if (hasMatch) {
@@ -1432,6 +1663,7 @@ internal class AgentSessionController(
                         }
                     },
                 )
+                AgentCrewReducer.onWorkerApprovalResolvedOptimistic(withMsgs, approvalId, decision, optionId)
             }
         }
         return sent
@@ -1450,8 +1682,10 @@ internal class AgentSessionController(
             return false
         }
         val cur = stateFlow.value
-        val resolvedTaskId = taskId?.takeIf { it.isNotBlank() } ?: cur.activeTaskId.ifBlank { null }
-        val resolvedRunId = runId?.takeIf { it.isNotBlank() } ?: cur.activeRunId
+        val explicitTaskId = taskId?.takeIf { it.isNotBlank() }
+        val resolvedTaskId = explicitTaskId ?: cur.activeTaskId.ifBlank { null }
+        val resolvedRunId = runId?.takeIf { it.isNotBlank() }
+            ?: if (explicitTaskId != null && explicitTaskId != cur.activeTaskId) explicitTaskId else cur.activeRunId
         val sent = sendMessage(
             AgentMessage(
                 type = Wire.AGENT_MSG_QUESTION_ANSWER,
@@ -1466,7 +1700,7 @@ internal class AgentSessionController(
         if (sent) {
             val resolvedStatus = if (cancelled) Wire.AGENT_QUESTION_STATUS_CANCELLED else Wire.AGENT_QUESTION_STATUS_SUBMITTED
             stateFlow.update { st ->
-                st.copy(
+                val withMsgs = st.copy(
                     messages = st.messages.map { msg ->
                         val hasMatch = msg.pendingQuestion?.id == questionId || msg.questions.any { it.id == questionId }
                         if (hasMatch) {
@@ -1489,14 +1723,23 @@ internal class AgentSessionController(
                         }
                     },
                 )
+                AgentCrewReducer.onWorkerQuestionAnsweredOptimistic(withMsgs, questionId, answers, cancelled)
             }
         }
         return sent
     }
 
-    fun requestGitDiff(path: String? = null, checkpointId: String? = null): Boolean {
+    fun requestGitDiff(
+        path: String? = null,
+        checkpointId: String? = null,
+        cwdOverride: String? = null,
+    ): Boolean {
         if (isClosed()) return false
-        val cwd = stateFlow.value.effectiveInspectionCwd
+        val overrideTrimmed = cwdOverride?.trim().orEmpty()
+        if (cwdOverride != null) {
+            stateFlow.update { it.copy(diffCwdOverride = overrideTrimmed) }
+        }
+        val cwd = overrideTrimmed.ifEmpty { stateFlow.value.effectiveInspectionCwd }
         if (cwd.isEmpty()) {
             stateFlow.update { it.copy(error = workspaceRequiredErrorMessage()) }
             return false
@@ -1519,6 +1762,10 @@ internal class AgentSessionController(
             stateFlow.update { it.copy(gitDiffLoading = false, error = channelClosedErrorMessage()) }
         }
         return sent
+    }
+
+    fun clearGitDiffOverride() {
+        stateFlow.update { if (it.diffCwdOverride.isEmpty()) it else it.copy(diffCwdOverride = "") }
     }
 
     fun revertGitFile(path: String, checkpointId: String? = null): Boolean {
@@ -1791,26 +2038,38 @@ internal class AgentSessionController(
     fun subscribeTask(taskId: String, sinceSeq: Long = 0L): Boolean {
         if (isClosed() || taskId.isBlank() || !isChannelOpen()) return false
         val cur = stateFlow.value
-        val switchingTask = cur.activeTaskId.isNotBlank() && cur.activeTaskId != taskId
+        val switchingTask = cur.activeTaskId != taskId && (cur.activeTaskId.isNotBlank() || sinceSeq <= 0L)
         if (switchingTask) {
-            stateFlow.update {
-                it.copy(
+            stateFlow.update { st ->
+                val base = AgentBackgroundReattach.detachActiveRun(st)
+                val targetRun = base.tasks.firstOrNull { it.taskId == taskId }?.runId.orEmpty()
+                base.copy(
                     activeTaskId = taskId,
                     activeRunId = null,
+                    awaitingReattachReplay = sinceSeq <= 0L,
+                    discardedRunIds = base.discardedRunIds - setOfNotNull(taskId, targetRun.takeIf { it.isNotBlank() }),
                     messages = emptyList(),
                     lastTaskSeq = 0L,
                     error = null,
                 )
             }
         }
-        return sendMessage(
+        val subReqId = Wire.newId()
+        synchronized(lock) { pendingTaskSubscribeRequestId = subReqId }
+        val sent = sendMessage(
             AgentMessage(
                 type = Wire.AGENT_MSG_TASK_SUBSCRIBE,
-                requestId = Wire.newId(),
+                requestId = subReqId,
                 taskId = taskId,
                 sinceSeq = sinceSeq.coerceAtLeast(0L),
             ),
         )
+        if (!sent) {
+            synchronized(lock) {
+                if (pendingTaskSubscribeRequestId == subReqId) pendingTaskSubscribeRequestId = null
+            }
+        }
+        return sent
     }
 
     fun cancelTask(taskId: String): Boolean {
@@ -2215,6 +2474,240 @@ internal class AgentSessionController(
     }
 
     fun formatTranscriptMarkdown(): String = formatAgentTranscriptMarkdown(stateFlow.value)
+
+    fun setCrewModeEnabled(enabled: Boolean) {
+        if (isClosed()) return
+        stateFlow.update {
+            it.copy(
+                crewModeEnabled = enabled,
+                steerTargetDispatchId = if (!enabled) null else it.steerTargetDispatchId,
+            )
+        }
+    }
+
+    fun setCrewAllowedAgents(agentIds: List<String>) {
+        if (isClosed()) return
+        stateFlow.update {
+            it.copy(crewAllowedAgents = AgentCrewReducer.sanitizeAllowedAgents(agentIds, it.agents))
+        }
+    }
+
+    fun toggleCrewAllowedAgent(agentId: String) {
+        if (isClosed()) return
+        val clean = agentId.trim()
+        if (clean.isEmpty()) return
+        stateFlow.update { st ->
+            val current = st.crewAllowedAgents
+            val next = if (clean in current) current - clean else current + clean
+            st.copy(crewAllowedAgents = AgentCrewReducer.sanitizeAllowedAgents(next, st.agents))
+        }
+    }
+
+    fun setCrewMaxParallel(maxParallel: Int) {
+        if (isClosed()) return
+        stateFlow.update { it.copy(crewMaxParallel = AgentCrewReducer.clampMaxParallel(maxParallel)) }
+    }
+
+    fun setCrewSheetOpen(open: Boolean) {
+        if (isClosed()) return
+        stateFlow.update { it.copy(crewSheetOpen = open) }
+        if (open && stateFlow.value.supportsCrew && isChannelOpen()) {
+            requestCrewList()
+        }
+    }
+
+    fun setSteerTarget(dispatchId: String?, interrupt: Boolean = true) {
+        if (isClosed()) return
+        val clean = dispatchId?.trim()?.takeIf { it.isNotEmpty() }
+        stateFlow.update { it.copy(steerTargetDispatchId = clean, steerInterrupt = interrupt) }
+    }
+
+    fun selectActiveCrew(crewId: String) {
+        if (isClosed()) return
+        val clean = crewId.trim()
+        if (clean.isEmpty()) return
+        stateFlow.update { st ->
+            val match = st.crewHistory.firstOrNull { it.crewId == clean } ?: return@update st
+            st.copy(activeCrew = match, armedCrewAction = "", armedCrewActionAtMs = 0L)
+        }
+    }
+
+    fun dismissFinishedCrew() {
+        if (isClosed()) return
+        stateFlow.update { st ->
+            if (st.activeCrew != null && AgentCrewReducer.isCrewTerminal(st.activeCrew.status)) {
+                st.copy(activeCrew = null, armedCrewAction = "", armedCrewActionAtMs = 0L, steerTargetDispatchId = null)
+            } else {
+                st
+            }
+        }
+    }
+
+    fun requestCrewList(): Boolean {
+        if (isClosed() || !isChannelOpen()) return false
+        val cwd = stateFlow.value.selectedCwd.trim().ifEmpty { null }
+        return sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_CREW_LIST,
+                requestId = "crw-" + Wire.newId().take(12),
+                cwd = cwd,
+            ),
+        )
+    }
+
+    fun startCrew(
+        prompt: String,
+        allowedAgents: List<String>? = null,
+        maxParallel: Int? = null,
+    ): Boolean {
+        if (isClosed()) return false
+        val cleanPrompt = prompt.trim()
+        stateFlow.update { st ->
+            st.copy(
+                crewModeEnabled = true,
+                crewAllowedAgents = allowedAgents?.let { AgentCrewReducer.sanitizeAllowedAgents(it, st.agents) } ?: st.crewAllowedAgents,
+                crewMaxParallel = maxParallel?.let(AgentCrewReducer::clampMaxParallel) ?: st.crewMaxParallel,
+            )
+        }
+        return sendAgentPromptInternal(
+            prompt = "/crew $cleanPrompt",
+            overrideAttachments = null,
+        )
+    }
+
+    fun sendCrewAction(
+        crewAction: String,
+        crewId: String? = null,
+        dispatchId: String? = null,
+    ): Boolean {
+        if (isClosed()) return false
+        val action = crewAction.trim().lowercase()
+        val resolvedCrewId = crewId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: stateFlow.value.activeCrew?.crewId?.takeIf { it.isNotBlank() }
+            ?: return false
+        if (action.isEmpty()) return false
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return false
+        }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_CREW_ACTION,
+                requestId = "crw-" + Wire.newId().take(12),
+                crewId = resolvedCrewId,
+                dispatchId = dispatchId?.trim()?.takeIf { it.isNotEmpty() },
+                crewAction = action,
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun confirmOrArmCrewAction(
+        crewAction: String,
+        crewId: String? = null,
+        dispatchId: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (isClosed()) return false
+        var shouldExecute = false
+        stateFlow.update { st ->
+            val (next, confirmed) = AgentCrewReducer.armOrConfirmTwoTapAction(st, crewAction, nowMs)
+            shouldExecute = confirmed
+            next
+        }
+        return if (shouldExecute) {
+            sendCrewAction(crewAction = crewAction, crewId = crewId, dispatchId = dispatchId)
+        } else {
+            false
+        }
+    }
+
+    fun sendCrewMessage(
+        prompt: String,
+        dispatchId: String? = null,
+        interrupt: Boolean = true,
+        crewId: String? = null,
+        attachmentIds: List<String>? = null,
+    ): Boolean {
+        if (isClosed()) return false
+        val cleanPrompt = prompt.trim()
+        val resolvedCrewId = crewId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: stateFlow.value.activeCrew?.crewId?.takeIf { it.isNotBlank() }
+            ?: return false
+        if (cleanPrompt.isEmpty() && attachmentIds.isNullOrEmpty()) return false
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return false
+        }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_CREW_SEND,
+                requestId = "crw-" + Wire.newId().take(12),
+                crewId = resolvedCrewId,
+                dispatchId = dispatchId?.trim()?.takeIf { it.isNotEmpty() },
+                prompt = cleanPrompt,
+                interrupt = interrupt.takeIf { it },
+                attachmentIds = attachmentIds?.takeIf { it.isNotEmpty() },
+            ),
+        )
+        if (!sent) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun resolveCrewGate(
+        gateId: String,
+        resolution: String,
+        crewId: String? = null,
+    ): Boolean {
+        if (isClosed()) return false
+        val cleanGateId = gateId.trim()
+        val cleanResolution = resolution.trim()
+        val resolvedCrewId = crewId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: stateFlow.value.activeCrew?.crewId?.takeIf { it.isNotBlank() }
+            ?: return false
+        if (cleanGateId.isEmpty() || cleanResolution.isEmpty()) return false
+        if (!isChannelOpen()) {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+            return false
+        }
+        val shortDecision = cleanResolution.takeIf { it.toByteArray(Charsets.UTF_8).size <= 64 }
+        val sent = sendMessage(
+            AgentMessage(
+                type = Wire.AGENT_MSG_CREW_GATE_RESOLVE,
+                requestId = "crw-" + Wire.newId().take(12),
+                crewId = resolvedCrewId,
+                gateId = cleanGateId,
+                prompt = cleanResolution,
+                message = cleanResolution,
+                decision = shortDecision,
+            ),
+        )
+        if (sent) {
+            stateFlow.update {
+                AgentCrewReducer.onGateResolvedOptimistic(it, resolvedCrewId, cleanGateId, cleanResolution)
+            }
+        } else {
+            stateFlow.update { it.copy(error = channelClosedErrorMessage()) }
+        }
+        return sent
+    }
+
+    fun inspectCrewWorkerStream(worker: AgentCrewWorker): Boolean {
+        val targetTaskId = worker.backgroundTaskId.trim().ifEmpty { worker.taskId.trim() }
+        if (targetTaskId.isEmpty()) return false
+        return subscribeTask(targetTaskId, sinceSeq = 0L)
+    }
+
+    fun inspectCrewCoordinatorStream(): Boolean {
+        val coordTaskId = stateFlow.value.activeCrew?.coordinatorTaskId?.trim().orEmpty()
+        if (coordTaskId.isEmpty()) return false
+        return subscribeTask(coordTaskId, sinceSeq = 0L)
+    }
 
     private fun handleArtifactMeta(msg: AgentMessage) {
         val dl = synchronized(lock) { artifactAssembler.onMeta(msg) } ?: return

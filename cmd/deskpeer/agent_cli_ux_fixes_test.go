@@ -478,14 +478,28 @@ func TestAgentSidebarArchiveAndEmptyWorkspaceFilters(t *testing.T) {
 			tt := ui.NewTester(a.sessionView, 1280, 820)
 			tt.Frame()
 			tt.Advance(250 * time.Millisecond)
-			if !tt.HasText("proj-empty") {
-				t.Fatalf("%s: zero-session workspace should be visible by default, texts=%v", tc.name, tt.Texts())
+			if tt.HasText("proj-empty") {
+				t.Fatalf("%s: zero-session workspace should be hidden by default (SidebarHideEmpty=true), texts=%v", tc.name, tt.Texts())
+			}
+			if !tt.HasText("proj-a") {
+				t.Fatalf("%s: CurrentCwd / workspace with sessions must remain visible by default, texts=%v", tc.name, tt.Texts())
 			}
 			if tt.HasText("Agy Archived Session") {
 				t.Fatalf("%s: archived session should be hidden in Active mode, texts=%v", tc.name, tt.Texts())
 			}
 			if !tt.HasText("Active") || !tt.HasText("Archived") || !tt.HasText("All") {
 				t.Fatalf("%s: archive filter controls missing, texts=%v", tc.name, tt.Texts())
+			}
+
+			// User explicitly toggles Show Empty ON -> persists HideEmpty=false, HideEmptyInit=true.
+			cs.setAgentSidebarShowEmpty(true)
+			tt.Frame()
+			tt.Advance(100 * time.Millisecond)
+			if !tt.HasText("proj-empty") {
+				t.Fatalf("%s: empty workspace should appear after toggling Show Empty, texts=%v", tc.name, tt.Texts())
+			}
+			if reloaded := loadLocalPrefsFromPath(prefsPath); reloaded.AgentSidebarHideEmpty || !reloaded.AgentSidebarHideEmptyInit {
+				t.Fatalf("%s: explicit show-empty toggle was not persisted: %+v", tc.name, reloaded)
 			}
 
 			cs.setAgentSidebarShowEmpty(false)
@@ -497,7 +511,7 @@ func TestAgentSidebarArchiveAndEmptyWorkspaceFilters(t *testing.T) {
 			if !tt.HasText("proj-a") {
 				t.Fatalf("%s: workspace with sessions disappeared after Hide Empty, texts=%v", tc.name, tt.Texts())
 			}
-			if reloaded := loadLocalPrefsFromPath(prefsPath); !reloaded.AgentSidebarHideEmpty {
+			if reloaded := loadLocalPrefsFromPath(prefsPath); !reloaded.AgentSidebarHideEmpty || !reloaded.AgentSidebarHideEmptyInit {
 				t.Fatalf("%s: empty-workspace filter was not persisted: %+v", tc.name, reloaded)
 			}
 
@@ -1047,7 +1061,7 @@ func TestAgentAGYOverviewTimelineAndModelMenu(t *testing.T) {
 			cs.agent.mu.Unlock()
 
 			// 0. Empty Chat Stream omits redundant welcome hero ("Quick prompts") and jumping StatusBanner;
-			// project tree order stays 100% invariant when switching currentCwd across workspaces.
+			// project tree sorts active tasks first, then CurrentCwd, then most recent UpdatedAt.
 			groupsA := uibridge.BuildAgentProjectTree("agy", "/work/proj-a",
 				[]uibridge.AgentDiscoveredWorkspaceOption{
 					{Path: "/work/proj-a", AgentIDs: []string{"agy"}, Allowed: true, LastUsedAt: 1000, SessionCount: 1},
@@ -1068,8 +1082,18 @@ func TestAgentAGYOverviewTimelineAndModelMenu(t *testing.T) {
 					{AgentID: "agy", Cwd: "/work/proj-a", ConversationID: "ca", Title: "Old A", UpdatedAt: 1000},
 					{AgentID: "agy", Cwd: "/work/proj-b", ConversationID: "cb", Title: "New B", UpdatedAt: 2000},
 				}, "", "")
-			if len(groupsA) != 2 || len(groupsB) != 2 || groupsA[0].Path != "/work/proj-b" || groupsB[0].Path != "/work/proj-b" {
-				t.Fatalf("%s: sidebar project tree order jumped on cwd change: A=%+v B=%+v", tc.name, groupsA, groupsB)
+			groupsActiveB := uibridge.BuildAgentProjectTree("agy", "/work/proj-a",
+				[]uibridge.AgentDiscoveredWorkspaceOption{
+					{Path: "/work/proj-a", AgentIDs: []string{"agy"}, Allowed: true, LastUsedAt: 1000, SessionCount: 1},
+					{Path: "/work/proj-b", AgentIDs: []string{"agy"}, Allowed: true, LastUsedAt: 2000, SessionCount: 2},
+				},
+				[]string{"/work/proj-a", "/work/proj-b"},
+				[]uibridge.AgentHistoryOption{
+					{AgentID: "agy", Cwd: "/work/proj-a", ConversationID: "ca", Title: "Old A", UpdatedAt: 1000},
+					{AgentID: "agy", Cwd: "/work/proj-b", ConversationID: "cb", Title: "New B", UpdatedAt: 2000},
+				}, "", "", uibridge.AgentProjectTreeOptions{ActiveCwds: []string{"/work/proj-b"}})
+			if len(groupsA) != 2 || len(groupsB) != 2 || groupsA[0].Path != "/work/proj-a" || groupsB[0].Path != "/work/proj-b" || groupsActiveB[0].Path != "/work/proj-b" {
+				t.Fatalf("%s: sidebar project tree priority order (active > CurrentCwd > UpdatedAt) failed: A=%+v B=%+v ActiveB=%+v", tc.name, groupsA, groupsB, groupsActiveB)
 			}
 
 			// Fallback model catalog populates AGY models & efforts even when an older host omits Models.

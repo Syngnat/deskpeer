@@ -44,7 +44,9 @@ import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
+import top.syngnat.deskpeer.core.session.AgentConversationLiveStatus
 import top.syngnat.deskpeer.core.session.pathsEqual
+import top.syngnat.deskpeer.core.session.sanitizeAgentConversationTitle
 import top.syngnat.deskpeer.core.session.shortPathLabel
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -72,12 +74,40 @@ private fun pathMatchesWorkspace(itemCwd: String, currentCwd: String): Boolean {
 }
 
 @Composable
+private fun N4HistoryFilterChipsRow(
+    options: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+) {
+    val n4 = LocalN4Palette.current
+    val chipShape = RoundedCornerShape(N4TokensGen.RadiusPill)
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.forEach { (key, label) ->
+            val active = selectedKey == key
+            Text(
+                text = label,
+                color = if (active) n4.textOnPrimary else n4.textSecondary,
+                fontSize = N4TokensGen.TextXs,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                modifier = Modifier
+                    .clip(chipShape)
+                    .background(if (active) n4.primaryStart else n4.grooveStart, chipShape)
+                    .border(1.dp, if (active) n4.primaryStart else n4.divider, chipShape)
+                    .clickable(role = Role.Button) { onSelect(key) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+    }
+}
+
+@Composable
 internal fun N4HistoryListTab(
     history: List<AgentHistoryItem>,
     agents: List<AgentDescriptor>,
     selectedAgentId: String,
     selectedCwd: String,
     activeConversationId: String,
+    liveStatusOf: (AgentHistoryItem) -> AgentConversationLiveStatus = { AgentConversationLiveStatus.NONE },
     onNewChat: () -> Unit,
     onOpen: (AgentHistoryItem) -> Unit,
     onTogglePin: (AgentHistoryItem) -> Unit = {},
@@ -136,58 +166,26 @@ internal fun N4HistoryListTab(
             )
         }
         if (hasArchived || archiveFilter != "active") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val chipShape = RoundedCornerShape(N4TokensGen.RadiusPill)
-                listOf(
+            N4HistoryFilterChipsRow(
+                options = listOf(
                     "active" to "${stringResource(R.string.agent_history_filter_active)} ($activeCount)",
                     "archived" to "${stringResource(R.string.agent_history_filter_archived)} ($archivedCount)",
                     "all" to "${stringResource(R.string.agent_history_filter_all)} (${activeCount + archivedCount})",
-                ).forEach { (key, label) ->
-                    val active = archiveFilter == key
-                    Text(
-                        text = label,
-                        color = if (active) n4.textOnPrimary else n4.textSecondary,
-                        fontSize = N4TokensGen.TextXs,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(chipShape)
-                            .background(if (active) n4.primaryStart else n4.grooveStart, chipShape)
-                            .border(1.dp, if (active) n4.primaryStart else n4.divider, chipShape)
-                            .clickable(role = Role.Button) { archiveFilter = key }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-            }
+                ),
+                selectedKey = archiveFilter,
+                onSelect = { archiveFilter = it },
+            )
         }
         if (selectedAgentId.equals("agy", ignoreCase = true) || clientCount > 0) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val chipShape = RoundedCornerShape(N4TokensGen.RadiusPill)
-                listOf(
+            N4HistoryFilterChipsRow(
+                options = listOf(
                     "" to stringResource(R.string.agent_history_filter_all),
                     "cli" to "${stringResource(R.string.agent_history_source_cli)} ($cliCount)",
                     "client" to "${stringResource(R.string.agent_history_source_client)} ($clientCount)",
-                ).forEach { (key, label) ->
-                    val active = originFilter == key
-                    Text(
-                        text = label,
-                        color = if (active) n4.textOnPrimary else n4.textSecondary,
-                        fontSize = N4TokensGen.TextXs,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        modifier = Modifier
-                            .clip(chipShape)
-                            .background(if (active) n4.primaryStart else n4.grooveStart, chipShape)
-                            .border(1.dp, if (active) n4.primaryStart else n4.divider, chipShape)
-                            .clickable(role = Role.Button) { originFilter = key }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                    )
-                }
-            }
+                ),
+                selectedKey = originFilter,
+                onSelect = { originFilter = it },
+            )
         }
         if (visibleItems.isEmpty()) {
             Column(
@@ -263,7 +261,10 @@ internal fun N4HistoryListTab(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Text(
-                                text = item.title.ifBlank { stringResource(R.string.agent_history_untitled) },
+                                text = sanitizeAgentConversationTitle(
+                                    rawTitle = item.title,
+                                    fallback = stringResource(R.string.agent_history_untitled),
+                                ),
                                 color = if (canOpen) n4.textPrimary else n4.textMuted,
                                 fontSize = N4TokensGen.TextSm,
                                 fontWeight = FontWeight.Medium,
@@ -271,6 +272,7 @@ internal fun N4HistoryListTab(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
+                            N4AgentConversationLiveBadge(status = liveStatusOf(item), stageTheme = false)
                             val (originLabel, originFg, originBg) = when (origin) {
                                 "cli" -> Triple(stringResource(R.string.agent_history_source_cli), n4.focusRing, n4.grooveStart)
                                 "client" -> Triple(stringResource(R.string.agent_history_source_client), n4.success, n4.successSoft)

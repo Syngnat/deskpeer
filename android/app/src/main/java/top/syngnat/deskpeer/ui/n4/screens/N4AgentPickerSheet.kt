@@ -47,6 +47,7 @@ import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
 import top.syngnat.deskpeer.core.session.AgentSessionState
+import top.syngnat.deskpeer.core.session.conversationLiveStatus
 import top.syngnat.deskpeer.core.session.pathsEqual
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
@@ -190,6 +191,9 @@ fun N4AgentPickerSheet(
                     selectedAgentId = state.selectedAgentId,
                     selectedCwd = state.selectedCwd,
                     activeConversationId = state.conversationId,
+                    liveStatusOf = { item ->
+                        conversationLiveStatus(state, item.conversationId, item.agentId)
+                    },
                     onNewChat = {
                         onNewConversation()
                         onDismiss()

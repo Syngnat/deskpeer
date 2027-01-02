@@ -257,8 +257,11 @@ final class SessionAgentStore: ObservableObject {
     func sendQuestionAnswer(questionId: String, answers: [AgentQuestionAnswerItem], cancelled: Bool = false, taskId: String? = nil, runId: String? = nil) {
         engine?.sendAgentQuestionAnswer(questionId: questionId, answers: answers, cancelled: cancelled, taskId: taskId, runId: runId)
     }
-    func requestGitDiff(path: String? = nil, checkpointId: String? = nil) {
-        engine?.requestAgentGitDiff(path: path, checkpointId: checkpointId)
+    func requestGitDiff(path: String? = nil, checkpointId: String? = nil, cwdOverride: String? = nil) {
+        engine?.requestAgentGitDiff(path: path, checkpointId: checkpointId, cwdOverride: cwdOverride)
+    }
+    func clearGitDiffOverride() {
+        engine?.clearAgentGitDiffOverride()
     }
     func revertGitFile(path: String, checkpointId: String? = nil) {
         engine?.revertAgentGitFile(path: path, checkpointId: checkpointId)
@@ -327,6 +330,40 @@ final class SessionAgentStore: ObservableObject {
     func togglePinSession(_ item: AgentHistoryItem) { engine?.togglePinAgentSession(item) }
     func deleteSession(_ item: AgentHistoryItem) { engine?.deleteAgentSession(item) }
     func formatTranscriptMarkdown() -> String { engine?.formatAgentTranscriptMarkdown() ?? "" }
+    func setCrewModeEnabled(_ enabled: Bool) { engine?.setAgentCrewModeEnabled(enabled) }
+    func setCrewAllowedAgents(_ agentIds: [String]) { engine?.setAgentCrewAllowedAgents(agentIds) }
+    func toggleCrewAllowedAgent(_ agentId: String) { engine?.toggleAgentCrewAllowedAgent(agentId) }
+    func setCrewMaxParallel(_ value: Int) { engine?.setAgentCrewMaxParallel(value) }
+    func setCrewSheetOpen(_ open: Bool) { engine?.setAgentCrewSheetOpen(open) }
+    func setCrewSteerTarget(dispatchId: String?, interrupt: Bool = true) {
+        engine?.setAgentCrewSteerTarget(dispatchId: dispatchId, interrupt: interrupt)
+    }
+    func selectActiveCrew(_ crewId: String) { engine?.selectActiveAgentCrew(crewId) }
+    func dismissFinishedCrew() { engine?.dismissFinishedAgentCrew() }
+    func requestCrewList() { engine?.requestAgentCrewList() }
+    @discardableResult
+    func startCrew(prompt: String, allowedAgents: [String]? = nil, maxParallel: Int? = nil) -> Bool {
+        engine?.startAgentCrew(prompt: prompt, allowedAgents: allowedAgents, maxParallel: maxParallel) ?? false
+    }
+    func sendCrewAction(_ crewAction: String, crewId: String? = nil, dispatchId: String? = nil) {
+        engine?.sendAgentCrewAction(crewAction, crewId: crewId, dispatchId: dispatchId)
+    }
+    @discardableResult
+    func confirmOrArmCrewAction(_ crewAction: String, crewId: String? = nil, dispatchId: String? = nil) -> Bool {
+        engine?.confirmOrArmAgentCrewAction(crewAction, crewId: crewId, dispatchId: dispatchId) ?? false
+    }
+    func sendCrewMessage(prompt: String, dispatchId: String? = nil, interrupt: Bool = true, crewId: String? = nil) {
+        engine?.sendAgentCrewMessage(prompt: prompt, dispatchId: dispatchId, interrupt: interrupt, crewId: crewId)
+    }
+    func resolveCrewGate(gateId: String, resolution: String, crewId: String? = nil) {
+        engine?.resolveAgentCrewGate(gateId: gateId, resolution: resolution, crewId: crewId)
+    }
+    func inspectCrewWorkerStream(_ worker: AgentCrewWorker) {
+        engine?.inspectAgentCrewWorkerStream(worker)
+    }
+    func inspectCrewCoordinatorStream() {
+        engine?.inspectAgentCrewCoordinatorStream()
+    }
 }
 
 @MainActor
@@ -500,6 +537,9 @@ final class AppViewModel: ObservableObject {
     private var lastSessionTarget: LastSessionTarget?
     private var lastSessionForceTurn = false
     private var p2pAutoRetryCount = 0
+    private var activeAgentSessionEverConnected = false
+    private var agentAutoReconnectAttempt = 0
+    private var lastSavedAgentSessionByDevice: [String: AgentLastSessionRecord] = [:]
     private var registeredControllerId: String?
     private var lastAccountPrefs = AccountPreferences()
     private var pendingInstallFileURL: URL?
@@ -1731,6 +1771,9 @@ final class AppViewModel: ObservableObject {
             }
             let cleanPin = pin?.isEmpty == false ? pin : nil
             let effectiveForceTurn = forceTurn ?? defaultTurn
+            let seededAgentState = initialAgentState ?? (sessionKind == .agent
+                ? AgentLastSessionStore.seedInitialState(from: AgentLastSessionStore.load(deviceId: target.id), initialCwd: initialCwd)
+                : nil)
             lastSessionTarget = .device(target: target, pin: cleanPin, permissions: permissions, sessionKind: sessionKind)
             lastSessionForceTurn = effectiveForceTurn
             let probeState = turnProbeSnapshot()
@@ -1749,7 +1792,7 @@ final class AppViewModel: ObservableObject {
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
                 sessionKind: sessionKind,
-                initialAgentState: initialAgentState,
+                initialAgentState: seededAgentState,
                 initialShellId: initialShellId,
                 initialCwd: initialCwd,
                 forceNatRefresh: isAutoRetry,
@@ -1775,7 +1818,7 @@ final class AppViewModel: ObservableObject {
         }
     }
 
-    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, initialCwd: String? = nil, reuseExistingGuestSession: Bool = false, initialStatusDetail: String? = nil) async {
+    func connectGuestCode(_ rawCode: String, pin: String? = nil, requireUnattended: Bool = false, forceTurn: Bool, permissions: Permissions, sessionKind: SessionKind = .desktop, initialAgentState: AgentSessionState? = nil, initialShellId: String? = nil, initialCwd: String? = nil, reuseExistingGuestSession: Bool = false, isAutoRetry: Bool = false, initialStatusDetail: String? = nil) async {
         let normalized = RemoteCodeFormatter.normalize(rawCode)
         guard normalized.count == 9 else {
             errorMessage = requireUnattended ? L10n.t("请输入完整的 9 位固定设备码") : L10n.t("请输入完整的 9 位远控码或固定设备码")
@@ -1791,7 +1834,9 @@ final class AppViewModel: ObservableObject {
             return
         }
         let effectivePin: String? = cleanPin.isEmpty ? nil : cleanPin
-        p2pAutoRetryCount = 0
+        if !isAutoRetry {
+            p2pAutoRetryCount = 0
+        }
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -1822,6 +1867,9 @@ final class AppViewModel: ObservableObject {
             }
             store.pushRecentCode(normalized)
             recentCodes = store.loadRecentCodes()
+            let seededAgentState = initialAgentState ?? (sessionKind == .agent
+                ? AgentLastSessionStore.seedInitialState(from: AgentLastSessionStore.load(deviceId: resolvedTarget.id), initialCwd: initialCwd)
+                : nil)
             lastSessionTarget = .guest(code: normalized, pin: effectivePin, permissions: permissions, sessionKind: sessionKind)
             lastSessionForceTurn = forceTurn
             let probeState = turnProbeSnapshot()
@@ -1839,15 +1887,16 @@ final class AppViewModel: ObservableObject {
                 initialEncoderSpeed: encoderSpeed,
                 requestedPermissions: permissions,
                 sessionKind: sessionKind,
-                initialAgentState: initialAgentState,
+                initialAgentState: seededAgentState,
                 initialShellId: initialShellId,
                 initialCwd: initialCwd,
+                forceNatRefresh: isAutoRetry,
                 initialStatusDetail: initialStatusDetail,
                 preferredTurnNode: preferredTurnNode,
                 cachedTurnProbes: probeState.probes,
                 turnProbesFresh: probeState.fresh
             )
-            attachSession(engine, isGuest: true, resetAutoRetry: true)
+            attachSession(engine, isGuest: true, resetAutoRetry: !isAutoRetry)
         } catch {
             let friendly = friendlyError(error)
             errorMessage = friendly
@@ -1942,14 +1991,63 @@ final class AppViewModel: ObservableObject {
     private func capturedAgentStateForReconnect(sessionKind: SessionKind) -> AgentSessionState? {
         guard sessionKind == .agent else { return nil }
         let current = sessionAgentStore.state
-        if current.catalogLoaded || !current.messages.isEmpty || !current.conversationId.isEmpty || !current.selectedAgentId.isEmpty {
+        if current.catalogLoaded || !current.messages.isEmpty || !current.conversationId.isEmpty || !current.selectedAgentId.isEmpty || !current.selectedCwd.isEmpty {
             return current
         }
         if let fromState = activeSessionState?.agentState,
-           fromState.catalogLoaded || !fromState.messages.isEmpty || !fromState.conversationId.isEmpty || !fromState.selectedAgentId.isEmpty {
+           fromState.catalogLoaded || !fromState.messages.isEmpty || !fromState.conversationId.isEmpty || !fromState.selectedAgentId.isEmpty || !fromState.selectedCwd.isEmpty {
             return fromState
         }
         return nil
+    }
+
+    private func persistAgentLastSessionIfNeeded(targetDeviceId: String, state: SessionUiState) {
+        guard state.agentMode, state.agentState.catalogLoaded else { return }
+        let devId = targetDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !devId.isEmpty else { return }
+        let record = AgentLastSessionRecord(
+            cwd: state.agentState.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines),
+            agentId: state.agentState.selectedAgentId.trimmingCharacters(in: .whitespacesAndNewlines),
+            conversationId: state.agentState.conversationId.trimmingCharacters(in: .whitespacesAndNewlines),
+            updatedAt: 0
+        )
+        guard !record.cwd.isEmpty || !record.agentId.isEmpty || !record.conversationId.isEmpty else { return }
+        if let prev = lastSavedAgentSessionByDevice[devId],
+           prev.cwd == record.cwd,
+           prev.agentId == record.agentId,
+           prev.conversationId == record.conversationId {
+            return
+        }
+        lastSavedAgentSessionByDevice[devId] = record
+        AgentLastSessionStore.save(
+            deviceId: devId,
+            cwd: record.cwd,
+            agentId: record.agentId,
+            conversationId: record.conversationId
+        )
+    }
+
+    private func isUnexpectedAgentSessionDrop(_ state: SessionUiState) -> Bool {
+        guard state.agentMode else { return false }
+        if state.phase == .error {
+            let errText = state.error ?? state.statusDetail
+            if L10n.matches(errText, "对端拒绝了连接") || L10n.matches(errText, "对端拒绝连接") {
+                return false
+            }
+            return true
+        }
+        if state.phase == .ended && L10n.matches(state.statusDetail, "WebRTC 连接已关闭") {
+            return true
+        }
+        return false
+    }
+
+    private var hasTurnRelayAvailable: Bool {
+        let mode = customIce.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if mode == CustomIceRequest.modeCustomOnly {
+            return !customIce.turnNodes.isEmpty
+        }
+        return true
     }
 
     func disconnectSession(
@@ -1960,12 +2058,14 @@ final class AppViewModel: ObservableObject {
     ) {
         if resetAutoRetry {
             p2pAutoRetryCount = 0
+            activeAgentSessionEverConnected = false
+            agentAutoReconnectAttempt = 0
             autoRetryTask?.cancel()
             autoRetryTask = nil
         }
         sessionObserverTask?.cancel()
         sessionObserverTask = nil
-        activeSessionEngine?.close()
+        activeSessionEngine?.close(preserveRemoteAgentPty: preserveAgentCache)
         activeSessionEngine = nil
         activeSessionState = nil
         activeTurnHost = ""
@@ -2043,9 +2143,100 @@ final class AppViewModel: ObservableObject {
         sessionAgentStore.publish(engine.state)
         sessionFileManagerStore.publish(engine.state)
         let stream = engine.stateStream()
-        sessionObserverTask = Task { [weak self] in
+        sessionObserverTask = Task { [weak self, weak engine] in
             guard let self else { return }
             for await state in stream {
+                if let engine {
+                    self.persistAgentLastSessionIfNeeded(targetDeviceId: engine.targetDeviceId, state: state)
+                }
+                if state.agentMode && (state.phase == .connected || state.agentState.catalogLoaded) {
+                    self.activeAgentSessionEverConnected = true
+                    if AgentAutoReconnectPolicy.shouldResetReconnectAttempt(
+                        phaseConnected: state.phase == .connected,
+                        agentState: state.agentState
+                    ) {
+                        self.agentAutoReconnectAttempt = 0
+                    }
+                }
+                if state.agentMode,
+                   let sessionTarget = self.lastSessionTarget {
+                    let (isGuestTarget, hasPinTarget, targetKind): (Bool, Bool, SessionKind) = {
+                        switch sessionTarget {
+                        case .device(_, let pin, _, let kind):
+                            return (false, !(pin ?? "").isEmpty, kind)
+                        case .guest(_, let pin, _, let kind):
+                            return (true, !(pin ?? "").isEmpty, kind)
+                        }
+                    }()
+                    if targetKind == .agent,
+                       AgentAutoReconnectPolicy.shouldAutoReconnectAgentDrop(
+                           everConnected: self.activeAgentSessionEverConnected,
+                           attempt: self.agentAutoReconnectAttempt,
+                           isGuest: isGuestTarget,
+                           hasPin: hasPinTarget,
+                           isUnexpectedDrop: self.isUnexpectedAgentSessionDrop(state)
+                       ) {
+                        self.agentAutoReconnectAttempt += 1
+                        let attempt = self.agentAutoReconnectAttempt
+                        let backoffMs = AgentAutoReconnectPolicy.backoffMilliseconds(forAttempt: attempt)
+                        let useForceTurn = AgentAutoReconnectPolicy.shouldForceTurn(
+                            wasForceTurn: self.lastSessionForceTurn,
+                            attempt: attempt,
+                            hasTurnAvailable: self.hasTurnRelayAvailable
+                        )
+                        let reconnectStatus = AgentStreamReducer.reconnectingBackgroundStatusText
+                        let preserved = AgentStreamReducer.prepareForReconnect(
+                            state: self.capturedAgentStateForReconnect(sessionKind: .agent) ?? state.agentState
+                        )
+                        var retryBanner = state
+                        retryBanner.phase = .connecting
+                        retryBanner.error = nil
+                        retryBanner.warning = nil
+                        retryBanner.canRetryWithTurn = false
+                        retryBanner.canAutoRetryP2P = false
+                        retryBanner.statusDetail = reconnectStatus
+                        retryBanner.agentState = preserved
+                        self.activeSessionState = retryBanner
+                        self.sessionChromeStore.publish(retryBanner)
+                        self.sessionTelemetry.publish(retryBanner)
+                        self.sessionTerminalStore.publish(retryBanner)
+                        self.sessionAgentStore.publish(retryBanner)
+                        self.sessionFileManagerStore.publish(retryBanner)
+                        self.autoRetryTask?.cancel()
+                        self.autoRetryTask = Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            try? await Task.sleep(nanoseconds: UInt64(backoffMs) * 1_000_000)
+                            guard !Task.isCancelled else { return }
+                            switch sessionTarget {
+                            case .device(let target, let pin, let permissions, _):
+                                await self.connectToDevice(
+                                    target,
+                                    pin: pin,
+                                    forceTurn: useForceTurn,
+                                    permissions: permissions,
+                                    sessionKind: .agent,
+                                    initialAgentState: preserved,
+                                    isAutoRetry: true,
+                                    initialStatusDetail: reconnectStatus
+                                )
+                            case .guest(let code, let pin, let permissions, _):
+                                await self.connectGuestCode(
+                                    code,
+                                    pin: pin,
+                                    requireUnattended: true,
+                                    forceTurn: useForceTurn,
+                                    permissions: permissions,
+                                    sessionKind: .agent,
+                                    initialAgentState: preserved,
+                                    reuseExistingGuestSession: true,
+                                    isAutoRetry: true,
+                                    initialStatusDetail: reconnectStatus
+                                )
+                            }
+                        }
+                        return
+                    }
+                }
                 if state.phase == .error,
                    state.canAutoRetryP2P,
                    self.p2pAutoRetryCount == 0,

@@ -37,6 +37,7 @@ func (cs *controllerSession) handleAgentStreamEventWithWorktree(
 	as.ready.Store(true)
 	throttle := false
 	requestHistory := false
+	persistLastSession := false
 	trimmedRunID := strings.TrimSpace(runID)
 	trimmedTaskID := strings.TrimSpace(taskID)
 
@@ -50,8 +51,12 @@ func (cs *controllerSession) handleAgentStreamEventWithWorktree(
 		cs.updateSessionUI(func() {})
 		return
 	}
-	if trimmedRunID != "" && as.isRunDiscardedLocked(trimmedRunID) {
+	if as.shouldIsolateStreamEventLocked(trimmedTaskID, trimmedRunID) {
+		uiDirty := as.observeDetachedRunEventLocked(trimmedTaskID, trimmedRunID, worktreePath, worktreeBranch, ev)
 		as.mu.Unlock()
+		if uiDirty {
+			cs.updateSessionUI(func() {})
+		}
 		return
 	}
 	if wt := strings.TrimSpace(worktreePath); wt != "" &&
@@ -59,11 +64,24 @@ func (cs *controllerSession) handleAgentStreamEventWithWorktree(
 		as.activeWorktreePath = wt
 		as.activeWorktreeBranch = strings.TrimSpace(worktreeBranch)
 	}
+	if as.activeRunID == "" && trimmedRunID != "" &&
+		ev.Kind != protocol.AgentEventTurnDone && ev.Kind != protocol.AgentEventError &&
+		as.isActiveCrewCoordinatorEventLocked(trimmedTaskID, trimmedRunID) {
+		as.activeRunID = trimmedRunID
+		cs.startAgentElapsedTickerLocked(as)
+	}
 	msg := as.ensureAssistantMessageLocked(trimmedRunID)
 	ck := as.ensureCockpitLocked()
 	seq := ev.Seq
 	if seq == 0 {
 		seq = msgSeq
+	}
+	if seq > 0 && msg.lastAppliedSeq > 0 && seq <= msg.lastAppliedSeq {
+		as.mu.Unlock()
+		return
+	}
+	if seq > 0 {
+		msg.lastAppliedSeq = seq
 	}
 	tid := nonEmptyString(trimmedTaskID, nonEmptyString(ck.activeTaskID, trimmedRunID))
 	if seq > 0 && tid != "" && seq > ck.taskSeqs[tid] {
@@ -71,17 +89,25 @@ func (cs *controllerSession) handleAgentStreamEventWithWorktree(
 	}
 	switch ev.Kind {
 	case protocol.AgentEventSessionInit:
-		if strings.TrimSpace(ev.ConversationID) != "" {
-			as.conversationID = strings.TrimSpace(ev.ConversationID)
+		if cid := strings.TrimSpace(ev.ConversationID); cid != "" {
+			as.conversationID = cid
+			as.clearConversationUnreadDoneLocked(cid)
+			persistLastSession = true
+			var prompt string
+			if bg := as.findBackgroundRunLocked(trimmedRunID, tid); bg != nil {
+				bg.conversationID = cid
+				prompt = bg.prompt
+			}
+			as.upsertRecentSessionFromActivityLocked(msg.agentID, as.currentCwd, cid, prompt, time.Now().Unix())
 		}
 		if strings.TrimSpace(ev.Model) != "" {
 			msg.model = strings.TrimSpace(ev.Model)
 		}
 		if st := strings.TrimSpace(ev.Status); st != "" {
-			msg.statusText = tr(st)
+			msg.statusText = uibridge.LocalizeAgentStatus(st, tr)
 		}
 	case protocol.AgentEventThinkingDelta:
-		msg.thinking += ev.Text
+		appendAssistantThinkingLocked(msg, ev.Text)
 		msg.activePhase = "thinking"
 		clearTransientAgentStatusLocked(msg)
 		as.chatScrollSeq++
@@ -229,8 +255,13 @@ func (cs *controllerSession) handleAgentStreamEventWithWorktree(
 		} else {
 			msg.statusText = ""
 		}
-		if strings.TrimSpace(ev.ConversationID) != "" {
-			as.conversationID = strings.TrimSpace(ev.ConversationID)
+		if cid := strings.TrimSpace(ev.ConversationID); cid != "" {
+			as.conversationID = cid
+			as.clearConversationUnreadDoneLocked(cid)
+			persistLastSession = true
+			if bg := as.findBackgroundRunLocked(trimmedRunID, tid); bg != nil {
+				bg.conversationID = cid
+			}
 			requestHistory = true
 		}
 		if strings.TrimSpace(ev.Model) != "" {
@@ -253,6 +284,7 @@ func (cs *controllerSession) handleAgentStreamEventWithWorktree(
 			finalStatus = "error"
 		}
 		settleRunningToolsLocked(msg, finalStatus)
+		as.markBackgroundRunFinishedLocked(trimmedRunID)
 		if as.activeRunID == trimmedRunID || trimmedRunID == "" {
 			as.activeRunID = ""
 			as.stopElapsedTickerLocked()
@@ -275,6 +307,7 @@ func (cs *controllerSession) handleAgentStreamEventWithWorktree(
 		msg.activePhase = ""
 		settleRunningToolsLocked(msg, "error")
 		if trimmedRunID != "" {
+			as.markBackgroundRunFinishedLocked(trimmedRunID)
 			as.discardRunLocked(trimmedRunID)
 		}
 		if as.activeRunID == trimmedRunID || trimmedRunID == "" {
@@ -292,6 +325,9 @@ func (cs *controllerSession) handleAgentStreamEventWithWorktree(
 	}
 	as.mu.Unlock()
 
+	if persistLastSession {
+		cs.persistAgentLastSession()
+	}
 	if requestHistory {
 		cs.requestAgentHistoryForCurrent()
 	}
@@ -335,6 +371,7 @@ func (as *sessionAgentState) discardActiveRunLocked() string {
 	if runID == "" {
 		return ""
 	}
+	as.markBackgroundRunFinishedLocked(runID)
 	as.discardRunLocked(runID)
 	if m := as.findMessageByRunLocked(runID); m != nil {
 		m.streaming = false
@@ -415,8 +452,17 @@ func clearTransientAgentStatusLocked(m *agentChatMessage) {
 	}
 	switch strings.ToLower(strings.TrimSpace(m.statusText)) {
 	case "running", "running…", "thinking…", "planning…",
-		strings.ToLower(tr("Running…")), strings.ToLower(tr("Thinking…")), strings.ToLower(tr("Planning…")):
+		"preparing workspace checkpoint…", "starting…", "waiting for model response…",
+		strings.ToLower(tr("Running…")), strings.ToLower(tr("Thinking…")), strings.ToLower(tr("Planning…")),
+		strings.ToLower(tr("Preparing workspace checkpoint…")),
+		strings.ToLower(tr("Starting…")),
+		strings.ToLower(tr("Waiting for model response…")):
 		m.statusText = ""
+	default:
+		lower := strings.ToLower(strings.TrimSpace(m.statusText))
+		if strings.HasPrefix(lower, "starting ") || strings.HasPrefix(lower, "正在启动 ") {
+			m.statusText = ""
+		}
 	}
 }
 
@@ -426,6 +472,22 @@ func (as *sessionAgentState) currentAgentIdentityLocked() (id, name string) {
 		return desc.ID, strings.TrimSpace(desc.Name)
 	}
 	return id, id
+}
+
+func appendAssistantThinkingLocked(msg *agentChatMessage, delta string) {
+	if msg == nil || delta == "" {
+		return
+	}
+	if n := len(msg.blocks); n > 0 && msg.blocks[n-1].kind == "thinking" {
+		msg.thinking += delta
+		msg.blocks[n-1].text += delta
+		return
+	}
+	if msg.thinking != "" && !strings.HasSuffix(msg.thinking, "\n") && !strings.HasPrefix(delta, "\n") {
+		msg.thinking += "\n\n"
+	}
+	msg.thinking += delta
+	msg.blocks = append(msg.blocks, agentMessageBlock{kind: "thinking", text: delta})
 }
 
 func appendAssistantTextLocked(msg *agentChatMessage, delta string) {
@@ -541,7 +603,6 @@ func (cs *controllerSession) selectAgent(agentID string) {
 	if as == nil {
 		return
 	}
-	var cancelRunID string
 	var reopenPTY bool
 	var switchToPTY bool
 	var closePTY bool
@@ -552,10 +613,17 @@ func (cs *controllerSession) selectAgent(agentID string) {
 		return
 	}
 	changed := as.selectedAgentID != desc.ID
+	if changed {
+		as.detachActiveRunForNavigationLocked()
+		as.settleExternalLiveHistoryLocked()
+		as.discardVisibleRunsLocked()
+		as.messages = nil
+		as.statusBanner = ""
+		as.stopElapsedTickerLocked()
+	}
 	as.selectedAgentID = desc.ID
 	as.selectedMode = resolveAgentMode(*desc, "")
 	if changed {
-		cancelRunID = as.discardActiveRunLocked()
 		as.clearQueueAndSteerLocked()
 		as.externalInProgress = false
 		as.activeWorktreePath = ""
@@ -570,6 +638,10 @@ func (cs *controllerSession) selectAgent(agentID string) {
 		as.modelQuery = ""
 		as.effortPickerOpen = false
 		as.errText = ""
+		as.chatForceScrollBottom = true
+		as.chatScrollTracker.AutoFollow = true
+		as.chatScrollTracker.HasNewOutput = false
+		as.resetCrewNavigationLocked(as.ensureCrewLocked().suppressAutoCrew)
 	}
 	if !desc.SupportsStream && desc.SupportsPty {
 		if as.viewMode != 1 {
@@ -590,10 +662,8 @@ func (cs *controllerSession) selectAgent(agentID string) {
 	}
 	as.mu.Unlock()
 
-	if cancelRunID != "" {
-		_ = cs.sendAgentMsg(protocol.AgentMessage{Type: protocol.AgentMsgCancel, RunID: cancelRunID})
-	}
 	if changed {
+		cs.persistAgentLastSession()
 		cs.requestAgentHistoryForCurrent()
 	}
 	if closePTY {
@@ -736,6 +806,7 @@ func (cs *controllerSession) toggleAgentModelPicker() {
 		as.effortPickerOpen = false
 		as.dirPickerOpen = false
 		as.historyOpen = false
+		as.ensureCrewLocked().poolOpen = false
 		ck := as.ensureCockpitLocked()
 		ck.slashMenuOpen = false
 		ck.atMenuOpen = false
@@ -769,6 +840,7 @@ func (cs *controllerSession) toggleAgentEffortPicker() {
 		as.modelQuery = ""
 		as.dirPickerOpen = false
 		as.historyOpen = false
+		as.ensureCrewLocked().poolOpen = false
 		ck := as.ensureCockpitLocked()
 		ck.slashMenuOpen = false
 		ck.atMenuOpen = false
@@ -944,6 +1016,10 @@ func (cs *controllerSession) sendAgentPromptWith(
 			}
 		}
 	}
+	crewObjective, isCrewCmd := uibridge.ParseCrewSlashCommand(prompt)
+	if isCrewCmd || as.ensureCrewLocked().modeEnabled {
+		return cs.startAgentCrewFromPromptLocked(as, desc, prompt, crewObjective, isCrewCmd, readyIDs, readyStates, usePendingComposer)
+	}
 	if (prompt == "" && len(readyIDs) == 0) || as.activeRunID != "" || as.selectedAgentID == "" || as.currentCwd == "" || (desc != nil && !agentDescriptorSelectable(*desc)) {
 		as.mu.Unlock()
 		return false
@@ -1007,7 +1083,12 @@ func (cs *controllerSession) sendAgentPromptWith(
 	as.statusBanner = ""
 	as.historyLoadReqID = ""
 	as.historyLoading = false
+	startedAt := time.Now()
 	as.activeRunID = runID
+	as.rememberRunMetadataLocked(runID, runID, agentID, agentName, cwd, convID, prompt, readyStates, startedAt)
+	if convID != "" {
+		as.upsertRecentSessionFromActivityLocked(agentID, cwd, convID, prompt, startedAt.Unix())
+	}
 	as.msgSeq++
 	as.messages = append(as.messages, &agentChatMessage{
 		id:          fmt.Sprintf("u-%d", as.msgSeq),
@@ -1026,10 +1107,13 @@ func (cs *controllerSession) sendAgentPromptWith(
 		toolsExpanded: true,
 		streaming:     true,
 		activePhase:   "starting",
-		startedAt:     time.Now(),
+		statusText:    tr("Preparing workspace checkpoint…"),
+		startedAt:     startedAt,
 	})
 	as.chatScrollSeq++
 	as.chatForceScrollBottom = true
+	as.chatScrollTracker.AutoFollow = true
+	as.chatScrollTracker.HasNewOutput = false
 	cs.startAgentElapsedTickerLocked(as)
 	as.mu.Unlock()
 
@@ -1041,6 +1125,7 @@ func (cs *controllerSession) sendAgentPromptWith(
 	}
 	if sendErr != nil {
 		as.mu.Lock()
+		as.markBackgroundRunFinishedLocked(runID)
 		as.discardRunLocked(runID)
 		if as.activeRunID == runID {
 			as.activeRunID = ""
@@ -1078,6 +1163,7 @@ func (cs *controllerSession) cancelAgentRunInternal(fromSteer bool) {
 		as.mu.Unlock()
 		return
 	}
+	as.markBackgroundRunFinishedLocked(runID)
 	as.statusBanner = tr("Cancelling current run…")
 	as.mu.Unlock()
 
@@ -1186,14 +1272,41 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 		as.historyLoadReqID = ""
 		as.historyLoading = false
 	}
+	reattachingActiveRun := !isRefresh &&
+		as.activeRunID != "" &&
+		convID != "" &&
+		as.conversationID != "" &&
+		convID == as.conversationID &&
+		(matchedLoadReq || reqID == "")
 	// Do not overwrite messages on an unsolicited non-refresh load if the user has
 	// already started sending or messages were already populated.
-	if (!isRefresh && !matchedLoadReq && len(as.messages) > 0) || as.activeRunID != "" {
+	if !reattachingActiveRun && ((!isRefresh && !matchedLoadReq && len(as.messages) > 0) || as.activeRunID != "") {
 		as.mu.Unlock()
 		return
 	}
 	if matchedLoadReq || !isRefresh {
 		as.statusBanner = ""
+	}
+	var activeRunTail []*agentChatMessage
+	histInput := msg.Messages
+	effInProgress := msg.InProgress
+	if reattachingActiveRun {
+		effInProgress = false
+		var aActive *agentChatMessage
+		for _, existing := range as.messages {
+			if existing != nil && existing.runID == as.activeRunID {
+				activeRunTail = append(activeRunTail, existing)
+				if existing.role == "assistant" {
+					aActive = existing
+				}
+			}
+		}
+		taskID := ""
+		if as.cockpit != nil {
+			taskID = as.cockpit.activeTaskID
+		}
+		activePrompt, _, _ := as.resolveRunPromptAndAttachmentsLocked(as.activeRunID, taskID, nil)
+		histInput = trimHistoryMessagesForActiveRunLocked(msg.Messages, msg.InProgress, activePrompt, aActive)
 	}
 
 	// Never wipe non-empty messages on an empty live refresh slice (Seam B.3).
@@ -1227,6 +1340,8 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 		startedAt       time.Time
 		toolExp         map[string]bool
 		toolToggled     map[string]bool
+		toolFull        map[string]bool
+		blockExp        map[string]bool
 	}
 	prevByMsgID := make(map[string]prevExpandState, len(as.messages))
 	for _, old := range as.messages {
@@ -1235,6 +1350,7 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 		}
 		te := make(map[string]bool, len(old.tools))
 		tt := make(map[string]bool, len(old.tools))
+		tf := make(map[string]bool, len(old.tools))
 		for _, ot := range old.tools {
 			if ot == nil {
 				continue
@@ -1245,6 +1361,13 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 			if ot.userToggled {
 				tt[ot.id] = true
 			}
+			if ot.fullOutput {
+				tf[ot.id] = true
+			}
+		}
+		var be map[string]bool
+		if len(old.blockExpanded) > 0 {
+			be = cloneStringMap(old.blockExpanded)
 		}
 		prevByMsgID[old.id] = prevExpandState{
 			thinking:        old.thinkingExpanded,
@@ -1254,6 +1377,8 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 			startedAt:       old.startedAt,
 			toolExp:         te,
 			toolToggled:     tt,
+			toolFull:        tf,
+			blockExp:        be,
 		}
 	}
 
@@ -1268,15 +1393,15 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 	}
 
 	lastAssistantIdx := -1
-	for i := len(msg.Messages) - 1; i >= 0; i-- {
-		if !strings.EqualFold(strings.TrimSpace(msg.Messages[i].Role), "user") {
+	for i := len(histInput) - 1; i >= 0; i-- {
+		if !strings.EqualFold(strings.TrimSpace(histInput[i].Role), "user") {
 			lastAssistantIdx = i
 			break
 		}
 	}
 
 	msgBaseOffset := max(0, msg.TotalMessages-len(msg.Messages))
-	restored := make([]*agentChatMessage, 0, len(as.messages)+len(msg.Messages)+1)
+	restored := make([]*agentChatMessage, 0, len(as.messages)+len(histInput)+2)
 	if isRefresh && msgBaseOffset > 0 && len(as.messages) > 0 {
 		for _, old := range as.messages {
 			if old == nil {
@@ -1299,15 +1424,15 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 		}
 	}
 
-	for i, hm := range msg.Messages {
+	for i, hm := range histInput {
 		role := strings.ToLower(strings.TrimSpace(hm.Role))
 		if role != "user" {
 			role = "assistant"
 		}
 		text := strings.TrimSpace(hm.Text)
 		thinking := strings.TrimSpace(hm.Thinking)
-		isStreaming := role == "assistant" && (hm.InProgress || (msg.InProgress && i == lastAssistantIdx))
-		if text == "" && thinking == "" && len(hm.Tools) == 0 && !isStreaming {
+		isStreaming := !reattachingActiveRun && role == "assistant" && (hm.InProgress || (effInProgress && i == lastAssistantIdx))
+		if text == "" && thinking == "" && len(hm.Tools) == 0 && len(hm.Blocks) == 0 && !isStreaming {
 			continue
 		}
 		absNum := msgBaseOffset + i + 1
@@ -1341,12 +1466,14 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 			thinkingUserToggled: prevExp.thinkingToggled,
 			toolsExpanded:       toolsExpanded,
 			toolsUserToggled:    prevExp.toolsToggled,
+			blockExpanded:       prevExp.blockExp,
 			startedAt:           startedAt,
 			model:               strings.TrimSpace(hm.Model),
 			streaming:           isStreaming,
 		}
 		if role == "assistant" {
 			toolBaseOffset := max(0, hm.TotalTools-len(hm.Tools))
+			aliasToToolID := make(map[string]string, len(hm.Tools)*3)
 			for idx, ht := range hm.Tools {
 				status := strings.ToLower(strings.TrimSpace(ht.Status))
 				switch status {
@@ -1354,7 +1481,14 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 				default:
 					status = "success"
 				}
-				toolID := fmt.Sprintf("ht-%d-%d", absNum, toolBaseOffset+idx+1)
+				toolID := strings.TrimSpace(ht.ID)
+				if toolID == "" {
+					if hm.TotalTools > 0 {
+						toolID = fmt.Sprintf("ht-%d-%d", absNum, toolBaseOffset+idx+1)
+					} else {
+						toolID = fmt.Sprintf("ht-%d", idx+1)
+					}
+				}
 				tc := &agentChatTool{
 					id:          toolID,
 					name:        strings.TrimSpace(ht.Name),
@@ -1363,21 +1497,74 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 					status:      status,
 					expanded:    prevExp.toolExp[toolID],
 					userToggled: prevExp.toolToggled[toolID],
+					fullOutput:  prevExp.toolFull[toolID],
 				}
 				if tc.name == "" {
 					tc.name = "tool"
 				}
 				m.tools = append(m.tools, tc)
-				m.blocks = append(m.blocks, agentMessageBlock{kind: "tool", toolID: tc.id})
+				aliasToToolID[toolID] = toolID
+				aliasToToolID[fmt.Sprintf("ht-%d", idx+1)] = toolID
+				aliasToToolID[fmt.Sprintf("ht-%d", toolBaseOffset+idx+1)] = toolID
+				aliasToToolID[fmt.Sprintf("ht-%d-%d", absNum, toolBaseOffset+idx+1)] = toolID
 			}
-			if text != "" {
-				m.blocks = append(m.blocks, agentMessageBlock{kind: "text", text: text})
+			if len(hm.Blocks) > 0 {
+				var textParts []string
+				var thinkParts []string
+				for _, hb := range hm.Blocks {
+					switch strings.ToLower(strings.TrimSpace(hb.Kind)) {
+					case "thinking":
+						if strings.TrimSpace(hb.Text) == "" {
+							continue
+						}
+						thinkParts = append(thinkParts, strings.TrimSpace(hb.Text))
+						if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == "thinking" {
+							m.blocks[n-1].text += "\n\n" + hb.Text
+						} else {
+							m.blocks = append(m.blocks, agentMessageBlock{kind: "thinking", text: hb.Text})
+						}
+					case "tool":
+						rawTID := strings.TrimSpace(hb.ToolID)
+						resolved := aliasToToolID[rawTID]
+						if resolved == "" {
+							continue
+						}
+						m.blocks = append(m.blocks, agentMessageBlock{kind: "tool", toolID: resolved})
+					case "text":
+						if strings.TrimSpace(hb.Text) == "" {
+							continue
+						}
+						textParts = append(textParts, strings.TrimSpace(hb.Text))
+						if n := len(m.blocks); n > 0 && m.blocks[n-1].kind == "text" {
+							m.blocks[n-1].text += "\n\n" + hb.Text
+						} else {
+							m.blocks = append(m.blocks, agentMessageBlock{kind: "text", text: hb.Text})
+						}
+					}
+				}
+				if m.thinking == "" && len(thinkParts) > 0 {
+					m.thinking = strings.Join(thinkParts, "\n\n")
+				}
+				if m.text == "" && len(textParts) > 0 {
+					m.text = strings.Join(textParts, "\n\n")
+				}
+			}
+			if len(m.blocks) == 0 {
+				if thinking != "" {
+					m.blocks = append(m.blocks, agentMessageBlock{kind: "thinking", text: thinking})
+				}
+				for _, tc := range m.tools {
+					m.blocks = append(m.blocks, agentMessageBlock{kind: "tool", toolID: tc.id})
+				}
+				if text != "" {
+					m.blocks = append(m.blocks, agentMessageBlock{kind: "text", text: text})
+				}
 			}
 		}
 		restored = append(restored, m)
 	}
 
-	if msg.InProgress && (len(restored) == 0 || restored[len(restored)-1].role == "user") {
+	if effInProgress && (len(restored) == 0 || restored[len(restored)-1].role == "user") {
 		livePrev := prevByMsgID["hist-live"]
 		startedAt := livePrev.startedAt
 		if startedAt.IsZero() {
@@ -1400,10 +1587,13 @@ func (cs *controllerSession) handleAgentHistoryMessages(msg protocol.AgentMessag
 			streaming:           true,
 		})
 	}
+	if reattachingActiveRun {
+		restored = as.mergeRestoredHistoryWithActiveRunLocked(restored, activeRunTail)
+	}
 
 	as.messages = restored
 	as.historyHasMore = msg.HasMore
-	as.externalInProgress = msg.InProgress && as.activeRunID == ""
+	as.externalInProgress = effInProgress && as.activeRunID == ""
 	if as.activeRunID != "" || as.hasStreamingHistoryLocked() {
 		cs.startAgentElapsedTickerLocked(as)
 	} else {

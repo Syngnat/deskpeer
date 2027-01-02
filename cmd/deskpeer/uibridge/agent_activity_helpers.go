@@ -260,15 +260,32 @@ func FormatAgentElapsed(ms int64) string {
 }
 
 // LocalizeAgentStatus translates both fixed and structured Codex/Agent status
-// banners (e.g. "Starting MCP server: foo", "Retrying: ...", "Step 2/5: ...",
-// "Plan progress: 2/5") so localized UIs never leak raw English prefixes.
+// banners (e.g. "Starting MCP server: foo", "Starting Codex…", "Retrying: ...",
+// "Step 2/5: ...", "Plan progress: 2/5", "Preparing workspace checkpoint…",
+// "Waiting for model response…") so localized UIs never leak raw English.
 func LocalizeAgentStatus(raw string, tr func(string) string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" || tr == nil {
 		return s
 	}
+	if strings.HasSuffix(s, "...") {
+		sEllipsis := strings.TrimSuffix(s, "...") + "…"
+		if translated := tr(sEllipsis); translated != sEllipsis {
+			return translated
+		}
+	}
+	if translated := tr(s); translated != s {
+		return translated
+	}
 	if rest, ok := strings.CutPrefix(s, "Starting MCP server: "); ok {
 		return fmt.Sprintf(tr("Starting MCP server: %s"), strings.TrimSpace(rest))
+	}
+	if rest, ok := strings.CutPrefix(s, "Starting "); ok {
+		name := strings.TrimSpace(strings.TrimSuffix(strings.TrimSuffix(rest, "…"), "..."))
+		if name != "" {
+			return fmt.Sprintf(tr("Starting %s…"), name)
+		}
+		return tr("Starting…")
 	}
 	if rest, ok := strings.CutPrefix(s, "Retrying: "); ok {
 		return fmt.Sprintf(tr("Retrying: %s"), strings.TrimSpace(rest))

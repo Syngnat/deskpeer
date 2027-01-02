@@ -475,6 +475,13 @@ func TestFSDownloadReleasesFSReadSemBeforeStreamingSoResumeQueryIsNotStarved(t *
 			t.Fatal("fs/files channel attach timeout")
 		}
 	}
+	filesReadyDeadline := time.Now().Add(5 * time.Second)
+	for !ls.filesReady.Load() {
+		if time.Now().After(filesReadyDeadline) {
+			t.Fatal("agent filesReady timeout")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	// Block sendFilesMu so 4 concurrent download goroutines stay parked waiting to stream.
 	ls.sendFilesMu.Lock()
@@ -597,6 +604,8 @@ func TestFSDownloadSkipRelPathsBurstOver4AndDisabledResumeQueryAck(t *testing.T)
 	}
 	ctrlFSReady := make(chan struct{})
 	ctrlFilesReady := make(chan struct{})
+	agentFSAttached := make(chan struct{})
+	agentFilesAttached := make(chan struct{})
 	ctrlFS.OnOpen(func() { close(ctrlFSReady) })
 	ctrlFiles.OnOpen(func() { close(ctrlFilesReady) })
 	ctrlFS.OnMessage(func(m webrtc.DataChannelMessage) {
@@ -611,6 +620,12 @@ func TestFSDownloadSkipRelPathsBurstOver4AndDisabledResumeQueryAck(t *testing.T)
 	})
 	pcAgent.OnDataChannel(func(dc *webrtc.DataChannel) {
 		ls.attachDataChannel(dc)
+		switch dc.Label() {
+		case protocol.DataChannelFS:
+			close(agentFSAttached)
+		case protocol.DataChannelFiles:
+			close(agentFilesAttached)
+		}
 	})
 	pcCtrl.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c != nil {
@@ -628,15 +643,19 @@ func TestFSDownloadSkipRelPathsBurstOver4AndDisabledResumeQueryAck(t *testing.T)
 	answer, _ := pcAgent.CreateAnswer(nil)
 	_ = pcAgent.SetLocalDescription(answer)
 	_ = pcCtrl.SetRemoteDescription(answer)
-	select {
-	case <-ctrlFSReady:
-	case <-time.After(5 * time.Second):
-		t.Fatal("fs channel timeout")
+	for _, ready := range []chan struct{}{ctrlFSReady, ctrlFilesReady, agentFSAttached, agentFilesAttached} {
+		select {
+		case <-ready:
+		case <-time.After(8 * time.Second):
+			t.Fatal("fs/files channel attach timeout")
+		}
 	}
-	select {
-	case <-ctrlFilesReady:
-	case <-time.After(5 * time.Second):
-		t.Fatal("files channel timeout")
+	filesReadyDeadline := time.Now().Add(5 * time.Second)
+	for !ls.filesReady.Load() {
+		if time.Now().After(filesReadyDeadline) {
+			t.Fatal("agent filesReady timeout")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	// 1. Download with SkipRelPaths=["bundle/done.bin"] must skip done.bin and only send pending.bin.

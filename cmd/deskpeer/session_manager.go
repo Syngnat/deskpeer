@@ -293,18 +293,20 @@ func (cs *controllerSession) cancelBackgroundVideoPauseAndResume() {
 	}
 }
 
-func (a *app) addSessionTab(cs *controllerSession, replaceID string) {
+func (a *app) addSessionTab(cs *controllerSession, replaceID string) bool {
 	if a == nil || cs == nil {
-		return
+		return false
 	}
 	// Migrate legacy single-session into slice if needed.
 	if len(a.sessions) == 0 && a.session != nil && a.session != cs {
 		a.sessions = []*controllerSession{a.session}
 	}
 	replaced := false
+	wasActive := true
 	if replaceID != "" {
 		for i, existing := range a.sessions {
 			if existing != nil && existing.id == replaceID {
+				wasActive = existing == a.session
 				if existing != cs {
 					if existing.connectCancel != nil {
 						existing.connectCancel()
@@ -312,6 +314,7 @@ func (a *app) addSessionTab(cs *controllerSession, replaceID string) {
 					existing.mu.Lock()
 					existing.reconnectPIN = ""
 					existing.mu.Unlock()
+					existing.markUserClosing()
 					existing.close()
 				}
 				a.sessions[i] = cs
@@ -322,9 +325,22 @@ func (a *app) addSessionTab(cs *controllerSession, replaceID string) {
 	}
 	if !replaced {
 		a.sessions = append(a.sessions, cs)
+		wasActive = true
 	}
 	a.tabsVersion.Add(1)
-	a.activateSessionTab(cs.id)
+	if wasActive {
+		a.activateSessionTab(cs.id)
+		return true
+	}
+	cs.activeTab.Store(false)
+	cs.sessionWinFocused.Store(false)
+	cs.markUIStateDirty()
+	a.syncSessionWindowTitle()
+	a.invalidateSessionWindow()
+	if a.win != nil {
+		a.win.Invalidate()
+	}
+	return false
 }
 
 func (a *app) activateSessionTab(id string) {
@@ -464,6 +480,7 @@ func (a *app) closeSessionTab(id string) {
 	target.mu.Lock()
 	target.reconnectPIN = ""
 	target.mu.Unlock()
+	target.markUserClosing()
 	if target.guestMode && target.mediaConnected.Load() {
 		a.rememberPostGuestAddPrompt(target)
 	}
@@ -536,6 +553,7 @@ func (a *app) closeAllSessions() {
 		}
 		cs.activeTab.Store(false)
 		cs.sessionWinFocused.Store(false)
+		cs.markUserClosing()
 		cs.close()
 	}
 	if window := a.sessionWin.Swap(nil); window != nil {
@@ -636,6 +654,10 @@ func (a *app) reconnectSessionTab(cs *controllerSession, forceTURN bool) {
 	guestAPI := cs.guestClient
 	viewOnly := cs.localViewOnly.Load()
 	prevLockOnDisconnect := cs.lockOnDisconnect.Load()
+	agentSnap := cs.captureAgentReconnectState()
+	if agentSnap != nil {
+		cs.markAgentReconnecting()
+	}
 
 	a.pendingShellID = shellID
 	if guestMode {
@@ -652,6 +674,7 @@ func (a *app) reconnectSessionTab(cs *controllerSession, forceTURN bool) {
 			forceRelayState:         forceTURN,
 			viewOnly:                viewOnly,
 			initialLockOnDisconnect: &prevLockOnDisconnect,
+			agentReconnect:          agentSnap,
 		})
 		return
 	}
@@ -665,11 +688,18 @@ func (a *app) reconnectSessionTab(cs *controllerSession, forceTURN bool) {
 		forceRelayState:         forceTURN,
 		viewOnly:                viewOnly,
 		initialLockOnDisconnect: &prevLockOnDisconnect,
+		agentReconnect:          agentSnap,
 	})
 }
 
+var ensureSessionWindowTestHook func(title string)
+
 func (a *app) ensureSessionWindow(title string) {
 	if a == nil {
+		return
+	}
+	if ensureSessionWindowTestHook != nil {
+		ensureSessionWindowTestHook(title)
 		return
 	}
 	if strings.TrimSpace(title) == "" {
@@ -723,6 +753,9 @@ func (a *app) ensureSessionWindow(title string) {
 			return
 		}
 		if cur := a.session; cur != nil {
+			if cur.isAgentMode() {
+				return
+			}
 			cur.handleDroppedLocalPaths(e.Paths, "")
 		}
 	})
@@ -964,6 +997,8 @@ type sessionStartParams struct {
 	forceRelayState         bool
 	viewOnly                bool
 	initialLockOnDisconnect *bool
+	agentReconnect          *agentReconnectState
+	agentReconnectAttempt   int
 }
 
 func logTabEvent(cs *controllerSession, msg string) {

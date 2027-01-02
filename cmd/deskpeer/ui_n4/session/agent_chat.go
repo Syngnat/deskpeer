@@ -1,7 +1,6 @@
 package session
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -42,35 +41,44 @@ func renderAgentChatMainPane(
 	act uibridge.SessionActions,
 	reduceMotion bool,
 ) {
-	ui.Row(c).Fill().Background(tok.SurfaceRaisedCard.From).Children(func() {
+	agentReadyToSend := (!hasOpt || opt.Selectable()) && ag.SelectedAgentID != "" && ag.CurrentCwd != ""
+	mainRow := ui.Row(c).Key("n4-agent-chat-main-pane").Fill().Background(tok.SurfaceRaisedCard.From)
+	if agentReadyToSend {
+		if dropped := mainRow.DroppedFiles(); len(dropped) > 0 {
+			act.Agent.AttachLocalFiles(dropped)
+		}
+	}
+	mainRow.Children(func() {
 		if len(ag.Messages) > 0 {
 			renderAgentTimelineRail(c, tok, ag, act)
 		}
 
 		ui.Column(c).Grow(1).MinWidth(0).HeightPercent(100).Background(tok.SurfaceRaisedCard.From).Padding(10, 18, 14, 14).Gap(8).Children(func() {
 			renderAgentChatBanners(c, tok, ag, act, reduceMotion)
+			renderAgentCrewInspectBanner(c, tok, ag, act, reduceMotion)
 
-			// Scrollable airy AGY conversation canvas with bottom-pinned auto-scroll
-			if ag.ScrollToMessageID == "" {
-				uibridge.ApplyAutoScroll(ag.ChatScroll, ag.ChatScrollFollow, ag.ChatForceToBottom)
+			// Scrollable airy AGY conversation canvas with sticky bottom-follow
+			if ag.ScrollToMessageID == "" && ag.ChatForceToBottom {
+				uibridge.ApplyAutoScroll(ag.ChatScroll, false, true)
 			}
-			chatScroll := ui.Scroll(c).Key("n4-agent-chat-scroll").WidthPercent(100).Grow(1).MinHeight(0).
-				KeepScrollbars(true).
-				ScrollbarStyle(styles.ScrollbarStyle(tok, false))
-			if ag.ChatScroll != nil {
-				chatScroll.TrackScroll(ag.ChatScroll)
-			}
-			chatScroll.Children(func() {
-				ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(8, 14, 20, 6).Children(func() {
-					ui.Column(c).Width(780).MaxWidthPercent(100).Gap(18).Children(func() {
-						if len(ag.Messages) == 0 {
-							return
-						}
-						for idx, m := range ag.Messages {
-							renderAgentMessage(c, tok, ag, m, idx > 0 && m.Role == "user", act, reduceMotion)
-						}
+			ui.Box(c).Key("n4-agent-chat-scroll-wrap").WidthPercent(100).Grow(1).MinHeight(0).Children(func() {
+				chatScroll := ui.Scroll(c).Key("n4-agent-chat-scroll").Fill().
+					KeepScrollbars(true).
+					ScrollbarStyle(styles.ScrollbarStyle(tok, false))
+				if ag.ChatScroll != nil {
+					chatScroll.TrackScroll(ag.ChatScroll)
+				}
+				chatScroll.Children(func() {
+					ui.Column(c).WidthPercent(100).AlignItems(ui.Center).Padding(8, 14, 20, 6).Children(func() {
+						ui.Column(c).Width(780).MaxWidthPercent(100).Gap(18).Children(func() {
+							for idx, m := range ag.Messages {
+								renderAgentMessage(c, tok, ag, m, idx > 0 && m.Role == "user", act, reduceMotion)
+							}
+							renderAgentCrewDock(c, tok, ag, act, reduceMotion)
+						})
 					})
 				})
+				renderAgentFloatingScrollPill(c, tok, ag, act, reduceMotion)
 			})
 
 			renderAgentComposer(c, tok, ag, opt, hasOpt, act, reduceMotion)
@@ -127,6 +135,20 @@ func renderAgentChatBanners(
 					}, aAct.ToggleDirPicker)
 				},
 			)
+		})
+	}
+
+	if ny, ok := uibridge.FirstBackgroundNeedsYou(ag, act.Translate); ok {
+		ui.Box(c).Key("n4-agent-bg-needs-you-"+ny.ConversationID).WidthPercent(100).Shrink(0).Children(func() {
+			kit.Banner(c, tok, icons.Bell, ny.BannerText, "", styles.ToneWarning, func() {
+				kit.PrimaryButton(c, tok, act.Translate("Switch"), kit.ButtonOpts{
+					Key:          "n4-agent-bg-switch-" + ny.ConversationID,
+					Height:       26,
+					ReduceMotion: reduceMotion,
+				}, func() {
+					aAct.SelectHistory(ny.AgentID, ny.ConversationID)
+				})
+			})
 		})
 	}
 
@@ -195,30 +217,7 @@ func renderAgentMessage(
 			})
 		}
 
-		if strings.TrimSpace(msg.Thinking) != "" {
-			renderThinkingBlock(c, tok, msg, act, reduceMotion)
-		}
-
-		if len(msg.Tools) > 0 {
-			renderAgentGroupedTools(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
-		}
-
-		for itemIdx, item := range uibridge.BuildAgentMessageTimeline(msg) {
-			switch item.Kind {
-			case "text":
-				renderAgentTextSegmentsCached(c, tok, fmt.Sprintf("%s:%d", msg.ID, itemIdx), item.Text, act, reduceMotion)
-			case "approval":
-				if item.Approval != nil {
-					renderAgentSingleApprovalCard(c, tok, *item.Approval, act, reduceMotion)
-				}
-			case "resolved_approvals":
-				renderAgentResolvedApprovalGroup(c, tok, msg, item.GroupKey, item.ResolvedApprovals, act)
-			case "question":
-				if item.Question != nil {
-					renderAgentSingleQuestionCard(c, tok, *item.Question, act, reduceMotion)
-				}
-			}
-		}
+		renderAgentMessageTimeline(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
 
 		renderAgentFileRefsStrip(c, tok, ag.CurrentCwd, msg, act, reduceMotion)
 		renderAgentArtifactCards(c, tok, msg.Artifacts, act, reduceMotion)
@@ -251,15 +250,13 @@ func renderAgentLiveActivityFooter(
 	act uibridge.SessionActions,
 ) {
 	activity := uibridge.FormatAgentLiveActivity(msg, act.Translate)
-	elapsed := uibridge.FormatAgentElapsed(msg.ElapsedMs)
+	elapsed := uibridge.FormatAgentLiveTimer(msg.ElapsedMs)
 	ui.Row(c).Key("msg-live-activity-"+msg.ID).WidthPercent(100).Padding(6, 10).Gap(8).
 		Radius(styles.RadiusSM).Background(tok.ColorCanvasBG).Border(1, tok.ColorDivider).AlignItems(ui.Center).Children(func() {
 		ui.Box(c).Width(7).Height(7).Radius(4).Background(tok.ColorFocusRingSolid).Shrink(0)
 		ui.Text(c, activity).FontSize(styles.TextXS).FontWeight(500).TextColor(tok.ColorTextPrimary).
 			Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
-		if elapsed != "" {
-			ui.Text(c, elapsed).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().Shrink(0)
-		}
+		ui.Text(c, elapsed).Font(styles.FontMono).FontSize(styles.TextXS).TextColor(tok.ColorTextMuted).SingleLine().Shrink(0)
 	})
 }
 

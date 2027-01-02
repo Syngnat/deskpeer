@@ -267,7 +267,7 @@ func (r *Runner) startManagedInteractiveProcess(
 		return nil, err
 	}
 
-	proc, err := startInteractiveStreamProcess(execBin, execArgs, realCwd, enrichedEnv())
+	proc, err := startStreamProcessWithStdinAndTransform(execBin, execArgs, realCwd, enrichedEnv(), true, applyOrchEnvOverlay(req.OrchEnv))
 	if err != nil {
 		r.mu.Lock()
 		if r.activeRun == runState {
@@ -383,8 +383,42 @@ func (m *managedInteractiveProc) finishProcess(jw *jsonLineWriter, terminateImme
 	return m.waitCode, m.waitErr
 }
 
+const WaitingForModelResponseStatus = "Waiting for model response…"
+
+func isModelResponseDeltaEvent(kind string) bool {
+	switch kind {
+	case protocol.AgentEventThinkingDelta,
+		protocol.AgentEventTextDelta,
+		protocol.AgentEventToolStart,
+		protocol.AgentEventToolUpdate,
+		protocol.AgentEventToolEnd,
+		protocol.AgentEventApprovalRequest,
+		protocol.AgentEventQuestionRequest:
+		return true
+	default:
+		return false
+	}
+}
+
 func makeEventEmitter(onEvent func(protocol.AgentStreamEvent)) func(protocol.AgentStreamEvent) {
+	return makeTrackedEventEmitter(onEvent, nil)
+}
+
+func makeTrackedEventEmitter(onEvent func(protocol.AgentStreamEvent), sawModelDelta interface {
+	Load() bool
+	Store(bool)
+}) func(protocol.AgentStreamEvent) {
+	var emitMu sync.Mutex
 	return func(ev protocol.AgentStreamEvent) {
+		emitMu.Lock()
+		defer emitMu.Unlock()
+		if sawModelDelta != nil {
+			if isModelResponseDeltaEvent(ev.Kind) {
+				sawModelDelta.Store(true)
+			} else if ev.Kind == protocol.AgentEventStatus && ev.Status == WaitingForModelResponseStatus && sawModelDelta.Load() {
+				return
+			}
+		}
 		if onEvent == nil {
 			return
 		}

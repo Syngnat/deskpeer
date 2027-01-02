@@ -1123,6 +1123,10 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 	}
 	agentID := strings.TrimSpace(req.AgentID)
 	remoteConvID := strings.TrimSpace(req.RemoteSessionID)
+	normMode := normalizeMCPAgentPermissionMode(req.PermissionMode)
+	if s.shouldRouteAgentRunToCrew(req) {
+		return b.agentRunCrew(ctx, s, req, normMode)
+	}
 
 	if req.Cancel {
 		targetRunID := strings.TrimSpace(req.RunID)
@@ -1184,7 +1188,6 @@ func (b *LiveBackend) AgentRun(ctx context.Context, req AgentRunRequest) (map[st
 
 	targetTaskID := strings.TrimSpace(req.TaskID)
 	prompt := strings.TrimSpace(req.Prompt)
-	normMode := normalizeMCPAgentPermissionMode(req.PermissionMode)
 
 	// Poll / collect buffered replay output for an existing background task_id when prompt is omitted.
 	if targetTaskID != "" && prompt == "" {

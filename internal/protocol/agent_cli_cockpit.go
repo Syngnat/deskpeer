@@ -287,6 +287,9 @@ type AgentTaskSummary struct {
 	CreatedAt       int64                 `json:"created_at,omitempty"`
 	UpdatedAt       int64                 `json:"updated_at,omitempty"`
 	Error           string                `json:"error,omitempty"`
+	CrewID          string                `json:"crew_id,omitempty"`
+	DispatchID      string                `json:"dispatch_id,omitempty"`
+	CrewRole        string                `json:"crew_role,omitempty"`
 	PendingApproval *AgentApprovalRequest `json:"pending_approval,omitempty"`
 	PendingQuestion *AgentQuestionRequest `json:"pending_question,omitempty"`
 }

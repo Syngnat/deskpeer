@@ -16,8 +16,6 @@ struct N4AgentMessageRow: View {
     let onDownloadArtifact: (AgentArtifact) -> Void
     let onEscalateHint: (AgentEscalateHint) -> Void
 
-    @State private var toolsExpanded: Bool = false
-    @State private var toolsUserToggled: Bool = false
     @State private var armedUndoCheckpoint: Bool = false
     var body: some View {
         if message.role == .user {
@@ -55,150 +53,102 @@ struct N4AgentMessageRow: View {
         return VStack(alignment: .leading, spacing: N4TokensGen.spaceS2) {
             Group {
                 if !message.agentName.isEmpty || message.isStreaming || !message.model.isEmpty || !message.statusText.isEmpty {
-                HStack(spacing: 6) {
-                    if !message.agentName.isEmpty {
-                        Text(message.agentName)
-                            .font(.system(size: N4TokensGen.textXs, weight: .semibold))
-                            .foregroundStyle(n4.stageText)
-                            .lineLimit(1)
-                    }
-                    if message.isStreaming {
-                        ProgressView().tint(n4.stageAccent).controlSize(.mini)
-                    }
-                    if !message.statusText.isEmpty {
-                        Text(AgentLiveProgressHelper.localizeStatus(message.statusText))
-                            .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                            .foregroundStyle(n4.stageAccent)
-                            .lineLimit(1)
-                    } else if message.isStreaming {
-                        Text(message.text.isEmpty && !message.thinking.isEmpty ? L10n.t("思考中…") : L10n.t("生成中…"))
-                            .font(.system(size: N4TokensGen.textXs, weight: .medium))
-                            .foregroundStyle(n4.stageAccent)
-                    }
-                    Spacer(minLength: 4)
-                    if !message.model.isEmpty {
-                        Text(message.model)
-                            .font(.system(size: N4TokensGen.textXs, design: .monospaced))
-                            .foregroundStyle(n4.stageMuted)
-                            .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if !message.agentName.isEmpty {
+                            Text(message.agentName)
+                                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                                .foregroundStyle(n4.stageText)
+                                .lineLimit(1)
+                        }
+                        if message.isStreaming {
+                            ProgressView().tint(n4.stageAccent).controlSize(.mini)
+                        }
+                        if !message.statusText.isEmpty {
+                            Text(AgentLiveProgressHelper.localizeStatus(message.statusText))
+                                .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                                .foregroundStyle(n4.stageAccent)
+                                .lineLimit(1)
+                        } else if message.isStreaming {
+                            Text(message.text.isEmpty && !message.thinking.isEmpty ? L10n.t("思考中…") : L10n.t("生成中…"))
+                                .font(.system(size: N4TokensGen.textXs, weight: .medium))
+                                .foregroundStyle(n4.stageAccent)
+                        }
+                        Spacer(minLength: 4)
+                        if message.isStreaming {
+                            N4AgentLiveElapsedBadge(startedAt: message.startedAt)
+                        }
+                        if !message.model.isEmpty {
+                            Text(message.model)
+                                .font(.system(size: N4TokensGen.textXs, design: .monospaced))
+                                .foregroundStyle(n4.stageMuted)
+                                .lineLimit(1)
+                        }
                     }
                 }
-            }
 
-            if !message.thinking.isEmpty {
-                N4AgentLiveThinkingCard(
-                    messageId: message.id,
-                    thinking: message.thinking,
-                    isStreaming: message.isStreaming,
-                    activePhase: message.activePhase
+                N4AgentMessageTimelineView(
+                    message: message,
+                    onApprovalDecision: onApprovalDecision,
+                    onQuestionAnswer: onQuestionAnswer
                 )
-            }
-
-            let visibleTools = AgentToolActivityHelper.visibleTools(message.tools)
-            if !visibleTools.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    if visibleTools.count > 1 {
-                        let summary = AgentToolActivityHelper.summarize(tools: visibleTools, isStreaming: message.isStreaming)
-                        let showTools = toolsUserToggled ? toolsExpanded : message.isStreaming
-                        Button {
-                            toolsUserToggled = true
-                            toolsExpanded = !showTools
-                        } label: {
-                            HStack(spacing: 6) {
-                                Text(summary).font(.system(size: N4TokensGen.textXs, weight: .medium)).foregroundStyle(message.isStreaming ? n4.stageText : n4.stageMuted).lineLimit(1)
-                                Spacer(minLength: 4)
-                                Image(systemName: showTools ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(n4.stageMuted)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        if showTools {
-                            ForEach(visibleTools) { tool in
-                                N4AgentToolCard(tool: tool)
-                            }
-                        }
-                    } else {
-                        ForEach(visibleTools) { tool in
-                            N4AgentToolCard(tool: tool)
-                        }
-                    }
-                }
-            }
-
-            if !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                N4AgentMarkdownView(markdown: message.text)
-            }
             }
 
             Group {
                 let fileRefs = message.isStreaming ? [] : AgentFileLinkParser.extractReferences(from: message.text)
-            if !fileRefs.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(fileRefs) { ref in
-                            Button {
-                                onOpenFile(ref.path, ref.line ?? 1)
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "doc.text.magnifyingglass")
-                                        .font(.system(size: 10, weight: .semibold))
-                                    Text(ref.displayLabel)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .lineLimit(1)
+                if !fileRefs.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(fileRefs) { ref in
+                                Button {
+                                    onOpenFile(ref.path, ref.line ?? 1)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "doc.text.magnifyingglass")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text(ref.displayLabel)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .lineLimit(1)
+                                    }
+                                    .foregroundStyle(n4.stageAccent)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(n4.stageAccent.opacity(0.14), in: Capsule())
                                 }
-                                .foregroundStyle(n4.stageAccent)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(n4.stageAccent.opacity(0.14), in: Capsule())
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
-            }
 
-            ForEach(message.effectiveApprovals) { approval in
-                N4AgentApprovalCard(approval: approval) { decision, optionId in
-                    onApprovalDecision(approval.id, decision, optionId)
+                if !message.artifacts.isEmpty {
+                    N4AgentArtifactsStrip(
+                        artifacts: message.artifacts,
+                        downloaded: downloadedArtifacts,
+                        onDownload: onDownloadArtifact
+                    )
                 }
-            }
 
-            ForEach(message.effectiveQuestions) { question in
-                N4AgentQuestionCard(
-                    question: question,
-                    onSubmit: { answers in onQuestionAnswer(question.id, answers, false) },
-                    onCancel: { onQuestionAnswer(question.id, [], true) }
-                )
-            }
+                if !message.checkpointId.isEmpty {
+                    checkpointChip
+                }
 
-            if !message.artifacts.isEmpty {
-                N4AgentArtifactsStrip(
-                    artifacts: message.artifacts,
-                    downloaded: downloadedArtifacts,
-                    onDownload: onDownloadArtifact
-                )
-            }
+                if let hint = message.escalateHint {
+                    escalateChip(hint)
+                }
 
-            if !message.checkpointId.isEmpty {
-                checkpointChip
-            }
+                if let err = message.error, !err.isEmpty {
+                    N4AgentErrorCard(
+                        errorText: err,
+                        canRetry: canRetry && !message.isStreaming,
+                        onRetry: onRetry
+                    )
+                }
 
-            if let hint = message.escalateHint {
-                escalateChip(hint)
-            }
-
-            if let err = message.error, !err.isEmpty {
-                N4AgentErrorCard(
-                    errorText: err,
-                    canRetry: canRetry && !message.isStreaming,
-                    onRetry: onRetry
-                )
-            }
-
-            if message.isStreaming {
-                N4AgentLiveActivityFooter(message: message)
-            } else {
-                metaFooter
-            }
+                if message.isStreaming {
+                    N4AgentLiveActivityFooter(message: message)
+                } else {
+                    metaFooter
+                }
             }
         }
         .padding(N4TokensGen.spaceS3)

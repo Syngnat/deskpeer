@@ -967,6 +967,9 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 					PermissionMode:  args.PermissionMode,
 					RemoteSessionID: args.RemoteSessionID,
 					UseWorktree:     args.UseWorktree,
+					CrewMode:        args.CrewMode,
+					AllowedAgents:   args.AllowedAgents,
+					MaxParallel:     args.MaxParallel,
 					TimeoutSec:      args.TimeoutSec,
 				})
 			})

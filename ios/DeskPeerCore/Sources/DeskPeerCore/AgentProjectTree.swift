@@ -108,6 +108,9 @@ public enum AgentProjectTreeBuilder {
         if archive != "archived" {
             for ws in state.discoveredWorkspaces {
                 if !ws.allowed && !state.canManageRoots { continue }
+                if isBareFilesystemRootPath(ws.path) && ws.sessionCount <= 0 && !AgentPathHelper.pathsEqual(ws.path, selectedCwd) {
+                    continue
+                }
                 let match = agentId.isEmpty || ws.agentIds.isEmpty || ws.agentIds.contains {
                     $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == agentId
                 }
@@ -123,6 +126,19 @@ public enum AgentProjectTreeBuilder {
             }
             if !selectedCwd.isEmpty {
                 ensure(rawPath: selectedCwd, allowed: true, lastUsedAt: 0, sessionCount: 0)
+            }
+            for task in state.tasks where AgentBackgroundReattach.isActiveTaskStatus(task.status) {
+                guard task.crewRole.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "worker" else { continue }
+                let tAgent = task.agentId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !agentId.isEmpty && !tAgent.isEmpty && tAgent != agentId { continue }
+                let tCwd = task.cwd.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !tCwd.isEmpty else { continue }
+                let itemAllowed = state.allowedRoots.isEmpty ||
+                    state.allowedRoots.contains(where: { AgentPathHelper.isPath(tCwd, withinRoot: $0) })
+                guard itemAllowed || state.canManageRoots else { continue }
+                if ensure(rawPath: tCwd, allowed: itemAllowed, lastUsedAt: max(task.updatedAt, task.createdAt), sessionCount: 0) != nil {
+                    hasAgentProjects = true
+                }
             }
         }
 
@@ -158,6 +174,11 @@ public enum AgentProjectTreeBuilder {
 
         let allAccums = orderedKeys.compactMap { byKey[$0] }
         let hasChildWorkspaces = allAccums.contains { !$0.sessions.isEmpty || $0.sessionCount > 0 }
+        let anyNonEmptyWorkspace = allAccums.contains {
+            !$0.sessions.isEmpty ||
+                $0.sessionCount > 0 ||
+                AgentBackgroundStatusHelper.hasActiveTask(inWorkspace: $0.path, agentId: agentId, in: state)
+        }
         let allPaths = allAccums.map(\.path)
 
         var groups: [AgentProjectGroup] = []
@@ -168,6 +189,9 @@ public enum AgentProjectTreeBuilder {
                 return $0.updatedAt > $1.updatedAt
             }
             let count = max(sortedSessions.count, acc.sessionCount)
+            if isBareFilesystemRootPath(acc.path) && count == 0 && !acc.isCurrent {
+                continue
+            }
             if hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty && count == 0 && needle.isEmpty {
                 if hasAnyChildProjectPath(parentPath: acc.path, allPaths: allPaths) {
                     continue
@@ -182,13 +206,17 @@ public enum AgentProjectTreeBuilder {
                     filteredSessions = sortedSessions
                 } else {
                     let matched = sortedSessions.filter {
-                        $0.title.lowercased().contains(needle) || $0.conversationId.lowercased().contains(needle)
+                        let clean = AgentTitleSanitizer.sanitize($0.title, conversationId: $0.conversationId)
+                        return clean.lowercased().contains(needle) ||
+                            $0.title.lowercased().contains(needle) ||
+                            $0.conversationId.lowercased().contains(needle)
                     }
                     if matched.isEmpty { continue }
                     filteredSessions = matched
                 }
             }
-            if hideEmptyWorkspaces && count == 0 && !acc.isCurrent {
+            let hasLiveTask = AgentBackgroundStatusHelper.hasActiveTask(inWorkspace: acc.path, agentId: agentId, in: state)
+            if hideEmptyWorkspaces && anyNonEmptyWorkspace && count == 0 && !acc.isCurrent && !hasLiveTask {
                 continue
             }
             groups.append(AgentProjectGroup(
@@ -204,8 +232,11 @@ public enum AgentProjectTreeBuilder {
 
         return groups.sorted { lhs, rhs in
             if lhs.isCurrent != rhs.isCurrent { return lhs.isCurrent }
-            let lhsHas = !lhs.sessions.isEmpty
-            let rhsHas = !rhs.sessions.isEmpty
+            let lhsActive = AgentBackgroundStatusHelper.hasActiveTask(inWorkspace: lhs.path, agentId: agentId, in: state)
+            let rhsActive = AgentBackgroundStatusHelper.hasActiveTask(inWorkspace: rhs.path, agentId: agentId, in: state)
+            if lhsActive != rhsActive { return lhsActive }
+            let lhsHas = !lhs.sessions.isEmpty || lhs.sessionCount > 0
+            let rhsHas = !rhs.sessions.isEmpty || rhs.sessionCount > 0
             if lhsHas != rhsHas { return lhsHas }
             if lhs.lastUsedAt != rhs.lastUsedAt { return lhs.lastUsedAt > rhs.lastUsedAt }
             if lhs.sessionCount != rhs.sessionCount { return lhs.sessionCount > rhs.sessionCount }
@@ -216,21 +247,19 @@ public enum AgentProjectTreeBuilder {
     public static func currentConversationTitle(state: AgentSessionState) -> String {
         let cid = state.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
         if !cid.isEmpty,
-           let found = state.recentSessions.first(where: {
-               $0.conversationId == cid && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-           }) {
-            return found.title.trimmingCharacters(in: .whitespacesAndNewlines)
+           let found = state.recentSessions.first(where: { $0.conversationId == cid }) {
+            let clean = AgentTitleSanitizer.sanitize(found.title, conversationId: cid)
+            if !clean.isEmpty {
+                return clean
+            }
         }
         if let firstUser = state.messages.first(where: {
             $0.role == .user && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }) {
-            let single = firstUser.text
-                .replacingOccurrences(of: "\n", with: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if single.count > 42 {
-                return String(single.prefix(42)) + "…"
+            let clean = AgentTitleSanitizer.sanitize(firstUser.text, conversationId: cid, maxChars: 42)
+            if !clean.isEmpty {
+                return clean
             }
-            return single
         }
         let last = AgentPathHelper.lastComponent(of: state.selectedCwd)
         return last.isEmpty ? state.selectedCwd.trimmingCharacters(in: .whitespacesAndNewlines) : last
@@ -286,12 +315,7 @@ public enum AgentProjectTreeBuilder {
     }
 
     private static func isBareFilesystemRootPath(_ raw: String) -> Bool {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.isEmpty || s == "/" || s == "\\" { return true }
-        let chars = Array(s)
-        let isDrive = chars.count >= 2 && chars[1] == ":" && chars[0].isLetter
-        if chars.count == 2 && isDrive { return true }
-        return chars.count == 3 && isDrive && (chars[2] == "\\" || chars[2] == "/")
+        AgentPathHelper.isBareFilesystemRoot(raw)
     }
 
     private static func hasAnyChildProjectPath(parentPath: String, allPaths: [String]) -> Bool {

@@ -77,7 +77,8 @@ func (r *Runner) runClaudeInteractiveStream(ctx context.Context, req StreamRunRe
 	defer mp.releaseRunner()
 
 	startedAt := time.Now()
-	emit := makeEventEmitter(req.OnEvent)
+	var sawModelDelta atomic.Bool
+	emit := makeTrackedEventEmitter(req.OnEvent, &sawModelDelta)
 	jw := newJSONLineWriter(mp.proc.Stdin())
 
 	// Send SDK initialize + initial user prompt over bidirectional stream-json stdin.
@@ -98,6 +99,12 @@ func (r *Runner) runClaudeInteractiveStream(ctx context.Context, req StreamRunRe
 	}); err != nil {
 		_, _ = mp.finishProcess(jw, true)
 		return StreamRunResult{}, errInteractiveFallback
+	}
+	if !sawModelDelta.Load() {
+		emit(protocol.AgentStreamEvent{
+			Kind:   protocol.AgentEventStatus,
+			Status: WaitingForModelResponseStatus,
+		})
 	}
 
 	stopCancelWatch := make(chan struct{})

@@ -5,6 +5,7 @@ import top.syngnat.deskpeer.core.model.AgentAttachment
 import top.syngnat.deskpeer.core.model.AgentReviewFinding
 import top.syngnat.deskpeer.core.model.AgentSlashCommandInfo
 import top.syngnat.deskpeer.core.model.Wire
+import java.util.Locale
 
 data class AgentArtifactDownload(
     val artifact: AgentArtifact,
@@ -51,6 +52,7 @@ enum class AgentSlashCommand(
     SCREENSHOT("/screenshot", true),
     REVIEW("/review", true),
     HANDOFF("/handoff", true),
+    CREW("/crew", true),
     ;
 
     companion object {
@@ -313,10 +315,26 @@ fun formatAgentElapsed(elapsedMs: Long): String {
     if (secs < 60L) return "${secs}s"
     val mins = secs / 60L
     val remSecs = secs % 60L
-    if (mins < 60L) return "%dm %02ds".format(mins, remSecs)
+    if (mins < 60L) return String.format(Locale.US, "%dm %02ds", mins, remSecs)
     val hours = mins / 60L
     val remMins = mins % 60L
-    return "%dh %02dm".format(hours, remMins)
+    return String.format(Locale.US, "%dh %02dm", hours, remMins)
+}
+
+/**
+ * Formats an elapsed millisecond counter as a fixed-width live clock (`00:05`, `01:24`, `1:02:05`)
+ * for streaming assistant cards.
+ */
+fun formatAgentElapsedClock(elapsedMs: Long): String {
+    val totalSecs = (elapsedMs.coerceAtLeast(0L)) / 1000L
+    val hours = totalSecs / 3600L
+    val mins = (totalSecs % 3600L) / 60L
+    val secs = totalSecs % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(Locale.US, "%02d:%02d", mins, secs)
+    }
 }
 
 data class AgentToolActivitySummary(
@@ -363,6 +381,11 @@ data class AgentStatusTemplates(
     val running: String,
     val waitingApproval: String,
     val waitingAnswer: String,
+    val preparingCheckpoint: String = "Preparing workspace checkpoint…",
+    val startingAgent: (String) -> String = { "Starting $it…" },
+    val startingGeneric: String = "Starting…",
+    val waitingModelResponse: String = "Waiting for model response…",
+    val reconnectingTask: String = AgentStreamReducer.RECONNECTING_TASK_STATUS,
 )
 
 fun localizeAgentStatus(raw: String, templates: AgentStatusTemplates): String {
@@ -394,14 +417,35 @@ fun localizeAgentStatus(raw: String, templates: AgentStatusTemplates): String {
             }
         }
     }
-    return when (s.lowercase()) {
-        "thinking…", "thinking..." -> templates.thinking
-        "planning…", "planning..." -> templates.planning
-        "running", "running…", "running..." -> templates.running
-        "waiting for approval" -> templates.waitingApproval
-        "waiting for your answer" -> templates.waitingAnswer
-        else -> s
+    when (s.lowercase()) {
+        "thinking…", "thinking..." -> return templates.thinking
+        "planning…", "planning..." -> return templates.planning
+        "running", "running…", "running..." -> return templates.running
+        "waiting for approval" -> return templates.waitingApproval
+        "waiting for your answer" -> return templates.waitingAnswer
+        "preparing workspace checkpoint…",
+        "preparing workspace checkpoint...",
+        "preparing workspace checkpoint",
+        -> return templates.preparingCheckpoint
+        "waiting for model response…",
+        "waiting for model response...",
+        "waiting for model response",
+        -> return templates.waitingModelResponse
+        "starting…", "starting...", "starting …", "starting ..." -> return templates.startingGeneric
+        "reconnecting — task continues on remote host…",
+        "reconnecting — task continues on remote host...",
+        "reconnecting - task continues on remote host…",
+        "reconnecting - task continues on remote host...",
+        -> return templates.reconnectingTask
     }
+    if (s.startsWith("Starting ", ignoreCase = true)) {
+        val target = s.substring("Starting ".length)
+            .removeSuffix("…")
+            .removeSuffix("...")
+            .trim()
+        return if (target.isEmpty()) templates.startingGeneric else templates.startingAgent(target)
+    }
+    return s
 }
 
 fun localizeAgentGitNotice(
@@ -666,7 +710,10 @@ fun formatAgentTranscriptMarkdown(state: AgentSessionState): String = buildStrin
 }.trim()
 
 internal fun shouldKeepAgentScreenOn(state: AgentSessionState): Boolean =
-    state.isRunning || state.externalInProgress || state.interactionMode == AgentInteractionMode.PTY
+    state.isRunning ||
+        state.externalInProgress ||
+        state.interactionMode == AgentInteractionMode.PTY ||
+        AgentCrewReducer.isCrewComputeActive(state.activeCrew)
 
 internal fun latestPendingPromptCueKey(state: AgentSessionState): String? {
     for (i in state.messages.lastIndex downTo 0) {

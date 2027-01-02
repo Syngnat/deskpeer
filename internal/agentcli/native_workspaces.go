@@ -48,8 +48,8 @@ func newNativeDiscoveryResult() *nativeDiscoveryResult {
 func (r *nativeDiscoveryResult) setExplicitTitle(agentID, convID, title string) {
 	aid := strings.ToLower(strings.TrimSpace(agentID))
 	cid := strings.TrimSpace(convID)
-	t := sanitizeHistoryTitle(title)
-	if aid == "" || cid == "" || t == "" || strings.EqualFold(t, "(untitled)") {
+	t := SanitizeConversationTitle(title, cid)
+	if aid == "" || cid == "" || t == "" {
 		return
 	}
 	if r.explicitTitles == nil {
@@ -198,7 +198,7 @@ func discoverNativeSessions(home string, policy Policy, agentID string, limit in
 			continue
 		}
 		item.Cwd = realCwd
-		item.Title = sanitizeHistoryTitle(item.Title)
+		item.Title = SanitizeConversationTitle(item.Title, item.ConversationID)
 		item.Source = HistorySourceNative
 		item.Origin = normalizeHistoryOrigin(item.Origin, HistoryOriginCLI)
 		k := item.AgentID + "\x00" + item.ConversationID
@@ -391,7 +391,7 @@ func scanClaudeMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces,
 					cur.cwd = proj
 				}
 				if cur.title == "" {
-					cur.title = sanitizeHistoryTitle(row.Display)
+					cur.title = SanitizeConversationTitle(row.Display, sid)
 				}
 			}
 		})
@@ -544,14 +544,14 @@ func scanClaudeProjectSessionHeaders(
 				sid = strings.TrimSpace(hdr.SessionID)
 			}
 			if summaryTitle == "" {
-				summaryTitle = sanitizeHistoryTitle(hdr.Summary)
+				summaryTitle = SanitizeConversationTitle(hdr.Summary, sid)
 			}
 			if slugTitle == "" {
-				slugTitle = sanitizeHistoryTitle(hdr.Slug)
+				slugTitle = SanitizeConversationTitle(hdr.Slug, sid)
 			}
 			if userTitle == "" && !hdr.IsMeta && hdr.Message != nil &&
 				(strings.EqualFold(hdr.Type, "user") || strings.EqualFold(hdr.Message.Role, "user")) {
-				if candidate := extractClaudePromptFallbackTitle(hdr.Message.Content); candidate != "" {
+				if candidate := extractClaudePromptFallbackTitle(hdr.Message.Content, sid); candidate != "" {
 					userTitle = candidate
 				}
 			}
@@ -600,7 +600,7 @@ func scanClaudeProjectSessionHeaders(
 	}
 }
 
-func extractClaudePromptFallbackTitle(content any) string {
+func extractClaudePromptFallbackTitle(content any, convID string) string {
 	text := strings.TrimSpace(extractContentText(content))
 	if text == "" {
 		return ""
@@ -611,7 +611,7 @@ func extractClaudePromptFallbackTitle(content any) string {
 		strings.HasPrefix(lower, "<system-reminder>") {
 		return ""
 	}
-	return sanitizeHistoryTitle(text)
+	return SanitizeConversationTitle(text, convID)
 }
 
 func scanAntigravityGeminiWorkspaces(home string, res *nativeDiscoveryResult) {

@@ -28,8 +28,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
+import top.syngnat.deskpeer.core.session.AgentConversationLiveStatus
 import top.syngnat.deskpeer.core.session.AgentProjectGroup
 import top.syngnat.deskpeer.core.session.formatRelativeAge
+import top.syngnat.deskpeer.core.session.sanitizeAgentConversationTitle
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
 import top.syngnat.deskpeer.ui.n4.styles.N4TokensGen
 
@@ -41,12 +43,14 @@ internal fun N4AgentHubProjectSection(
     activeConversationId: String,
     expandedAll: Boolean,
     nowSec: Long,
+    liveStatusOf: (AgentHistoryItem) -> AgentConversationLiveStatus = { AgentConversationLiveStatus.NONE },
     onNewChatInProject: () -> Unit,
     onOpenConversation: (AgentHistoryItem) -> Unit,
     onToggleExpandAll: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
     val addDesc = stringResource(R.string.agent_new_chat_in_project_desc)
+    val untitled = stringResource(R.string.agent_history_untitled)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -94,7 +98,8 @@ internal fun N4AgentHubProjectSection(
         }
         visible.forEach { item ->
             val active = activeConversationId.isNotBlank() && activeConversationId == item.conversationId
-            val title = item.title.ifBlank { item.conversationId }
+            val title = sanitizeAgentConversationTitle(item.title, fallback = untitled)
+            val liveStatus = liveStatusOf(item)
             val age = formatRelativeAge(item.updatedAt, nowSec)
             val rowShape = RoundedCornerShape(N4TokensGen.RadiusSm)
             Row(
@@ -116,6 +121,7 @@ internal fun N4AgentHubProjectSection(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                N4AgentConversationLiveBadge(status = liveStatus, stageTheme = true)
                 if (item.archived) {
                     Text(
                         text = stringResource(R.string.agent_history_filter_archived),

@@ -15,7 +15,7 @@ struct N4AgentWorkspaceHubView: View {
     @State private var addRootOpen: Bool = false
     @State private var originFilter: String = ""
     @State private var archiveFilter: String = "active"
-    @State private var hideEmptyWorkspaces: Bool = false
+    @State private var hideEmptyWorkspaces: Bool = true
     @State private var expandedGroups: Set<String> = []
 
     private let defaultSessionsPerProject = 5
@@ -167,6 +167,11 @@ struct N4AgentWorkspaceHubView: View {
         let visible = (expanded || group.sessions.count <= defaultSessionsPerProject)
             ? group.sessions
             : Array(group.sessions.prefix(defaultSessionsPerProject))
+        let groupHasActiveTask = AgentBackgroundStatusHelper.hasActiveTask(
+            inWorkspace: group.path,
+            agentId: st.selectedAgentId,
+            in: st
+        )
 
         return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
@@ -181,6 +186,11 @@ struct N4AgentWorkspaceHubView: View {
                             .font(.system(size: N4TokensGen.textSm, weight: .semibold))
                             .foregroundStyle(group.isCurrent ? n4.stageText : n4.stageMuted)
                             .lineLimit(1)
+                        if groupHasActiveTask {
+                            Circle()
+                                .fill(n4.stageAccent)
+                                .frame(width: 7, height: 7)
+                        }
                         Spacer(minLength: 4)
                     }
                     .contentShape(Rectangle())
@@ -204,18 +214,26 @@ struct N4AgentWorkspaceHubView: View {
 
             ForEach(visible) { item in
                 let active = !st.conversationId.isEmpty && st.conversationId == item.conversationId
-                let title = item.title.isEmpty ? item.conversationId : item.title
+                let title = AgentTitleSanitizer.displayTitle(item.title, conversationId: item.conversationId)
+                let liveBadge = AgentBackgroundStatusHelper.badge(
+                    forConversationId: item.conversationId,
+                    agentId: item.agentId,
+                    in: st
+                )
                 let age = AgentProjectTreeBuilder.formatRelativeAge(unixSec: item.updatedAt, nowSec: nowSec)
                 let rowShape = RoundedRectangle(cornerRadius: N4TokensGen.radiusSm, style: .continuous)
                 Button {
                     onOpenConversation(item)
                 } label: {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 8) {
                         Text(title)
                             .font(.system(size: N4TokensGen.textBase, weight: active ? .semibold : .regular))
                             .foregroundStyle(n4.stageText)
                             .lineLimit(1)
                         Spacer(minLength: 4)
+                        if let liveBadge {
+                            N4AgentConversationLiveBadgePill(badge: liveBadge)
+                        }
                         if item.archived {
                             Text(L10n.t("已归档"))
                                 .font(.system(size: N4TokensGen.textXs, weight: .medium))

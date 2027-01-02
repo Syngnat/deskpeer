@@ -1,12 +1,9 @@
 package agentapp
 
 import (
-	"context"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
-	"time"
 
 	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/protocol"
@@ -178,11 +175,79 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 	s.stopAgentHistoryWatch()
 	s.evictWarmStreamRunner()
 
-	runner := s.ensureAgentRunner()
-	if runner == nil || s.isAgentClosed() {
+	cols, rows := protocol.ClampTerminalSize(msg.Cols, msg.Rows)
+	normConvID := strings.TrimSpace(msg.ConversationID)
+
+	if s.isOwnerSession() && s.agent != nil {
+		if reclaimed := s.agent.reclaimParkedPTY(resolvedAgent.ID, realCwd, normConvID); reclaimed != nil {
+			s.agentMu.Lock()
+			if s.isPtyOpSupersededLocked(op.epoch) {
+				s.agentMu.Unlock()
+				reclaimed.detachAndClose()
+				return
+			}
+			if reclaimed.isAlive() {
+				oldManaged := s.agentPtyManaged
+				oldWriter := s.agentPtyWriter
+				s.agentPtyWriter = reclaimed.writer
+				s.agentPtyManaged = reclaimed
+				s.agentPtyActiveEpoch = op.epoch
+				s.agentPtyReqID = msg.RequestID
+				s.agentPtyAgentID = resolvedAgent.ID
+				s.agentPtyCwd = realCwd
+				s.agentPtyConvID = normConvID
+				s.agentPtyRevoked = false
+				s.agentMu.Unlock()
+
+				if oldManaged != nil && oldManaged != reclaimed {
+					oldManaged.detachAndClose()
+				} else if oldWriter != nil && oldWriter != reclaimed.writer {
+					oldWriter.close()
+				}
+
+				_ = reclaimed.runner.ResizePTY(cols, rows)
+				s.addHostAudit("agent", fmt.Sprintf("正在远程使用 AI Agent 终端（%s）", resolvedAgent.ID))
+				s.publishHostPresence()
+				s.sendAgentMsg(protocol.AgentMessage{
+					Type:           protocol.AgentMsgPtyReady,
+					RequestID:      msg.RequestID,
+					AgentID:        resolvedAgent.ID,
+					Cwd:            realCwd,
+					ConversationID: msg.ConversationID,
+					Cols:           cols,
+					Rows:           rows,
+				})
+				if !reclaimed.attachToSession(s, msg.RequestID, op.epoch) {
+					if s.releaseOwnedPTYIfStillCurrent(reclaimed, op.epoch) {
+						reclaimed.detachAndClose()
+					}
+				}
+				return
+			}
+			s.agentMu.Unlock()
+			reclaimed.detachAndClose()
+		}
+	}
+
+	s.agentMu.Lock()
+	prevManaged := s.agentPtyManaged
+	s.agentPtyManaged = nil
+	prevWriter := s.agentPtyWriter
+	s.agentPtyWriter = nil
+	s.agentMu.Unlock()
+	if prevManaged != nil {
+		prevManaged.detachAndClose()
+	} else if prevWriter != nil {
+		prevWriter.close()
+	}
+
+	if s.isAgentClosed() || s.isPtyOpSuperseded(op.epoch) {
 		return
 	}
-	cols, rows := protocol.ClampTerminalSize(msg.Cols, msg.Rows)
+	// Give every newly opened agentManagedPTY its own dedicated Runner so
+	// closing or exiting an older PTY can never poison s.agentRunner or kill a
+	// newly opened PTY.
+	runner := agentcli.NewRunner()
 	ptySess, err := runner.OpenPTY(agentcli.PTYOpenRequest{
 		Agent:           resolvedAgent,
 		Cwd:             realCwd,
@@ -196,34 +261,41 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 		Rows:            rows,
 	})
 	if err != nil {
+		_ = runner.Close()
 		s.sendAgentError(msg.RequestID, "", resolvedAgent.ID, agentCLIErrorCode(err), err.Error())
 		return
 	}
 
+	writer := newAgentPtyWriter(ptySess)
+	mp := newAgentManagedPTY(s.agent, resolvedAgent.ID, realCwd, normConvID, runner, ptySess, writer)
+
 	s.agentMu.Lock()
 	if s.isPtyOpSupersededLocked(op.epoch) || !runner.IsActivePTY(ptySess) {
 		s.agentMu.Unlock()
-		runner.ClearPTYIf(ptySess)
-		_ = ptySess.Close()
+		mp.detachAndClose()
 		return
 	}
-	writer := newAgentPtyWriter(ptySess)
+	oldManaged := s.agentPtyManaged
 	oldWriter := s.agentPtyWriter
 	s.agentPtyWriter = writer
+	s.agentPtyManaged = mp
 	s.agentPtyActiveEpoch = op.epoch
 	s.agentPtyReqID = msg.RequestID
 	s.agentPtyAgentID = resolvedAgent.ID
 	s.agentPtyCwd = realCwd
+	s.agentPtyConvID = normConvID
 	s.agentPtyRevoked = false
 	s.agentMu.Unlock()
-	if oldWriter != nil {
+	if oldManaged != nil && oldManaged != mp {
+		oldManaged.detachAndClose()
+	} else if oldWriter != nil && oldWriter != writer {
 		oldWriter.close()
 	}
 
 	if s.isPtyOpSuperseded(op.epoch) || !runner.IsActivePTY(ptySess) {
-		writer.close()
-		runner.ClearPTYIf(ptySess)
-		_ = ptySess.Close()
+		if s.releaseOwnedPTYIfStillCurrent(mp, op.epoch) {
+			mp.detachAndClose()
+		}
 		return
 	}
 
@@ -239,12 +311,10 @@ func (s *liveSession) execAgentPtyOpen(op agentPtyOp) {
 		Cols:           cols,
 		Rows:           rows,
 	})
-	if !s.spawnAgentWorker(func() {
-		s.streamAgentPTYOutput(runner, ptySess, writer, resolvedAgent.ID, realCwd, msg.RequestID, op.epoch)
-	}) {
-		writer.close()
-		runner.ClearPTYIf(ptySess)
-		_ = ptySess.Close()
+	if !mp.attachToSession(s, msg.RequestID, op.epoch) {
+		if s.releaseOwnedPTYIfStillCurrent(mp, op.epoch) {
+			mp.detachAndClose()
+		}
 	}
 }
 
@@ -259,6 +329,8 @@ func (s *liveSession) execAgentPtyResize(op agentPtyOp) {
 	activeCwd := s.agentPtyCwd
 	activeEpoch := s.agentPtyActiveEpoch
 	revoked := s.agentPtyRevoked
+	managed := s.agentPtyManaged
+	legacyRunner := s.agentRunner
 	hasWriter := s.agentPtyWriter != nil
 	s.agentMu.Unlock()
 	if revoked && !hasWriter {
@@ -271,8 +343,14 @@ func (s *liveSession) execAgentPtyResize(op agentPtyOp) {
 	if !s.checkAgentPtyPolicy(msg.RequestID, activeAgentID, activeCwd, activeEpoch, true) {
 		return
 	}
-	if runner := s.ensureAgentRunner(); runner != nil {
-		if err := runner.ResizePTY(msg.Cols, msg.Rows); err != nil {
+	var targetRunner *agentcli.Runner
+	if managed != nil {
+		targetRunner = managed.runner
+	} else {
+		targetRunner = legacyRunner
+	}
+	if targetRunner != nil {
+		if err := targetRunner.ResizePTY(msg.Cols, msg.Rows); err != nil {
 			s.sendAgentError(msg.RequestID, "", activeAgentID, "pty_resize_failed", err.Error())
 		}
 	}
@@ -298,104 +376,24 @@ func (s *liveSession) execAgentPtyClose(op agentPtyOp) {
 	}
 	runner := s.agentRunner
 	writer := s.agentPtyWriter
+	managed := s.agentPtyManaged
+	s.agentPtyManaged = nil
 	s.agentPtyWriter = nil
 	s.agentPtyActiveEpoch = 0
 	s.agentPtyReqID = ""
 	s.agentPtyAgentID = ""
 	s.agentPtyCwd = ""
+	s.agentPtyConvID = ""
 	s.agentMu.Unlock()
-	if writer != nil {
-		writer.close()
-	}
-	if runner != nil {
-		_ = runner.ClosePTY()
-	}
-}
-
-func (s *liveSession) streamAgentPTYOutput(runner *agentcli.Runner, sess *terminal.Session, writer *agentPtyWriter, agentID, cwd, requestID string, epoch uint64) {
-	ptyCtx, ptyCancel := context.WithCancel(s.sessionContext())
-	defer ptyCancel()
-
-	stopWatch := make(chan struct{})
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		interval := agentPolicyWatchInterval
-		if interval <= 0 {
-			interval = 2 * time.Second
+	if managed != nil {
+		managed.detachAndClose()
+	} else {
+		if writer != nil {
+			writer.close()
 		}
-		ticker := time.NewTicker(interval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-stopWatch:
-				return
-			case <-ptyCtx.Done():
-				return
-			case <-s.done:
-				return
-			case <-ticker.C:
-				if !runner.IsActivePTY(sess) {
-					return
-				}
-				if !s.checkAgentPtyPolicy(requestID, agentID, cwd, epoch, false) {
-					ptyCancel()
-					return
-				}
-			}
+		if runner != nil {
+			_ = runner.ClosePTY()
 		}
-	}()
-	defer func() {
-		close(stopWatch)
-		<-watchDone
-	}()
-
-	buf := make([]byte, agentPTYReadChunk)
-	for {
-		n, err := sess.Read(buf)
-		if n > 0 && runner.IsActivePTY(sess) {
-			if !s.checkAgentPtyPolicy(requestID, agentID, cwd, epoch, true) {
-				ptyCancel()
-				break
-			}
-			s.sendAgentMsgCtx(ptyCtx, protocol.AgentMessage{
-				Type:      protocol.AgentMsgPtyOutput,
-				RequestID: requestID,
-				AgentID:   agentID,
-				Data:      protocol.EncodeAgentPtyData(buf[:n]),
-			})
-		}
-		if err != nil {
-			if err != io.EOF && s.agent != nil && s.agent.log != nil {
-				s.agent.log.Debug("agent PTY read stopped", "agent_id", agentID, "err", err)
-			}
-			break
-		}
-	}
-	code, _ := sess.Wait()
-	wasActive := runner.ClearPTYIf(sess)
-	if writer != nil {
-		writer.close()
-	}
-	s.agentMu.Lock()
-	if s.agentPtyWriter == writer {
-		s.agentPtyWriter = nil
-	}
-	if s.agentPtyActiveEpoch == epoch {
-		s.agentPtyActiveEpoch = 0
-		s.agentPtyReqID = ""
-		s.agentPtyAgentID = ""
-		s.agentPtyCwd = ""
-	}
-	s.agentMu.Unlock()
-	_ = sess.Close()
-	if wasActive && !s.isAgentClosed() {
-		s.sendAgentMsg(protocol.AgentMessage{
-			Type:      protocol.AgentMsgPtyExit,
-			RequestID: requestID,
-			AgentID:   agentID,
-			ExitCode:  code,
-		})
 	}
 }
 

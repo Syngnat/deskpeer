@@ -74,6 +74,8 @@ func (cs *controllerSession) renderLegacyAgentOverviewPanel(c *ui.Context, p pal
 					})
 				}
 
+				cs.renderLegacyOverviewCrewSection(c, p, st)
+
 				ui.Box(c).WidthPercent(100).Height(1).Background(p.Border).Margin(4, 0)
 				cs.renderLegacyOverviewCollabSection(c, p, st)
 

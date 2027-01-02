@@ -124,6 +124,10 @@ func (p *codexRolloutParser) recordTool(callID string, item protocol.AgentHistor
 	if p.curAssistant == nil {
 		p.curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 	}
+	cid := strings.TrimSpace(callID)
+	if strings.TrimSpace(item.ID) == "" && cid != "" {
+		item.ID = cid
+	}
 	evicted := len(p.curAssistant.Tools) >= maxTranscriptToolsPerMsg
 	idx := appendBoundedAssistantTool(p.curAssistant, item)
 	if evicted {
@@ -142,7 +146,6 @@ func (p *codexRolloutParser) recordTool(callID string, item protocol.AgentHistor
 			}
 		}
 	}
-	cid := strings.TrimSpace(callID)
 	if cid != "" && idx >= 0 {
 		p.codexToolByCallID[cid] = append(p.codexToolByCallID[cid], idx)
 		if item.Status == "running" {
@@ -210,6 +213,7 @@ func (p *codexRolloutParser) flushAssistant() {
 	}
 	p.curAssistant.Text = strings.TrimSpace(p.curAssistant.Text)
 	p.curAssistant.Thinking = strings.TrimSpace(p.curAssistant.Thinking)
+	finalizeAssistantHistoryBlocks(p.curAssistant)
 	if p.curAssistant.Text != "" || p.curAssistant.Thinking != "" || len(p.curAssistant.Tools) > 0 {
 		p.ring.append(*p.curAssistant)
 	}
@@ -283,7 +287,12 @@ func (p *codexRolloutParser) feedLine(line []byte) {
 		case "agent_message":
 			p.sawNonTerminalEvent = true
 			if txt := strings.TrimSpace(env.Payload.Message); txt != "" {
-				p.fallbackRing.append(protocol.AgentHistoryMessage{Role: "assistant", Text: txt, Timestamp: ts})
+				p.fallbackRing.append(protocol.AgentHistoryMessage{
+					Role:      "assistant",
+					Text:      txt,
+					Timestamp: ts,
+					Blocks:    []protocol.AgentHistoryBlock{{Kind: "text", Text: txt}},
+				})
 			}
 		case "item_completed":
 			p.sawNonTerminalEvent = true
@@ -319,7 +328,7 @@ func (p *codexRolloutParser) feedLine(line []byte) {
 				return
 			}
 			a := p.ensureAssistant(ts)
-			a.Text = appendTranscriptSection(a.Text, txt, "\n\n", maxTranscriptMsgTextBytes*2)
+			appendAssistantText(a, txt, "\n\n")
 		}
 	case "function_call":
 		name := strings.TrimSpace(env.Payload.Name)
@@ -492,7 +501,7 @@ func (p *codexRolloutParser) feedLine(line []byte) {
 			return
 		}
 		a := p.ensureAssistant(ts)
-		a.Thinking = appendTranscriptSection(a.Thinking, txt, "\n\n", maxTranscriptMsgThinkBytes)
+		appendAssistantThinking(a, txt, "\n\n")
 	}
 }
 
@@ -504,6 +513,7 @@ func (p *codexRolloutParser) finalize(fileTruncated bool, fileMtime time.Time, p
 		cur := cloneSingleHistoryMessage(*p.curAssistant)
 		cur.Text = strings.TrimSpace(cur.Text)
 		cur.Thinking = strings.TrimSpace(cur.Thinking)
+		finalizeAssistantHistoryBlocks(&cur)
 		if cur.Text != "" || cur.Thinking != "" || len(cur.Tools) > 0 {
 			msgs = append(msgs, cur)
 		}

@@ -25,6 +25,7 @@ func (cs *controllerSession) renderLegacyAgentProjectSidebar(c *ui.Context, p pa
 		uibridge.AgentProjectTreeOptions{
 			ArchiveFilter: st.ArchiveFilter,
 			HideEmpty:     st.SidebarHideEmpty,
+			ActiveCwds:    uibridge.ActiveWorkspaceCwdsFromState(st),
 		},
 	)
 	histStats := uibridge.FilterAgentHistory(st.RecentSessions, st.SelectedAgentID, st.CurrentCwd, true, "", "", st.ArchiveFilter)
@@ -171,6 +172,9 @@ func (cs *controllerSession) renderLegacySidebarProjectGroup(c *ui.Context, p pa
 				ui.Icon(c, icons.SVG(chev)).Size(12, 12).TextColor(p.TextMuted).Shrink(0)
 				ui.Icon(c, icons.SVG(icons.Folder)).Size(13, 13).TextColor(fg).Shrink(0)
 				ui.Text(c, grp.Name).FontSize(12).FontWeight(650).TextColor(fg).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+				if grp.HasActiveTask {
+					ui.Box(c).Width(6).Height(6).Radius(3).Background(p.Accent).Shrink(0)
+				}
 			})
 			if hdr.Clicked() {
 				if len(grp.Sessions) > 0 || grp.IsCurrent {
@@ -214,9 +218,10 @@ func (cs *controllerSession) renderLegacySidebarProjectGroup(c *ui.Context, p pa
 			h := item
 			active := st.ConversationID != "" && st.ConversationID == h.ConversationID &&
 				(h.AgentID == "" || st.SelectedAgentID == "" || st.SelectedAgentID == h.AgentID)
-			title := strings.TrimSpace(h.Title)
-			if title == "" {
-				title = h.ConversationID
+			title := uibridge.FormatAgentSessionTitle(h.Title, h.ConversationID, tr)
+			liveStatus := h.LiveStatus
+			if liveStatus == "" && st.ConversationStatuses != nil {
+				liveStatus = st.ConversationStatuses[h.ConversationID]
 			}
 			tooltip := title
 			if h.Archived {
@@ -233,6 +238,9 @@ func (cs *controllerSession) renderLegacySidebarProjectGroup(c *ui.Context, p pa
 				bg = p.AccentSoft
 				rowFG = p.Text
 				weight = 650
+			} else if liveStatus == "unread_done" {
+				rowFG = p.Text
+				weight = 650
 			}
 			ui.Row(c).Key("legacy-sb-sess-wrap-"+h.AgentID+"-"+h.ConversationID).WidthPercent(100).Gap(2).AlignItems(ui.Center).Children(func() {
 				row := ui.ButtonBase(c).
@@ -244,14 +252,25 @@ func (cs *controllerSession) renderLegacySidebarProjectGroup(c *ui.Context, p pa
 					row.Background(p.SurfaceHover)
 				}
 				row.Children(func() {
+					if liveStatus == "running" {
+						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.Accent).Shrink(0).Tooltip(tr("Running"))
+					} else if liveStatus == "unread_done" {
+						ui.Box(c).Width(7).Height(7).Radius(4).Background(p.Success).Shrink(0).Tooltip(tr("Completed"))
+					}
 					if h.Pinned {
 						ui.Icon(c, icons.SVG(icons.StarFilled)).Size(10, 10).TextColor(p.Accent).Shrink(0)
 					}
 					ui.Text(c, title).FontSize(12).FontWeight(weight).TextColor(rowFG).Grow(1).MinWidth(0).SingleLine().TruncateMiddle()
+					switch liveStatus {
+					case "awaiting_approval":
+						pillBadge(c, p, tr("Needs Approval"), badgeWarning)
+					case "awaiting_input":
+						pillBadge(c, p, tr("Needs Input"), badgeWarning)
+					}
 					if h.Archived {
 						ui.Icon(c, icons.SVG(icons.FileArchive)).Size(11, 11).TextColor(p.TextMuted).Shrink(0)
 					}
-					if age != "" {
+					if age != "" && liveStatus != "awaiting_approval" && liveStatus != "awaiting_input" {
 						ui.Text(c, age).FontSize(11).TextColor(p.TextMuted).Shrink(0)
 					}
 				})

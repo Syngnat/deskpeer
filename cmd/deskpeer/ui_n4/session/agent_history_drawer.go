@@ -197,9 +197,10 @@ func renderAgentHistoryRow(
 	aAct := act.Agent
 	active := ag.ConversationID != "" && ag.ConversationID == h.ConversationID &&
 		(h.AgentID == "" || ag.SelectedAgentID == "" || ag.SelectedAgentID == h.AgentID)
-	title := strings.TrimSpace(h.Title)
-	if title == "" {
-		title = h.ConversationID
+	title := uibridge.FormatAgentSessionTitle(h.Title, h.ConversationID, act.Translate)
+	liveStatus := h.LiveStatus
+	if liveStatus == "" && ag.ConversationStatuses != nil {
+		liveStatus = ag.ConversationStatuses[h.ConversationID]
 	}
 	origin := uibridge.NormalizeHistoryOrigin(h.Origin, h.Source)
 	originLabel := uibridge.HistoryOriginBadgeLabel(h.Origin, h.Source, act.Translate)
@@ -219,6 +220,9 @@ func renderAgentHistoryRow(
 			ui.Column(c).Grow(1).MinWidth(0).Gap(3).Children(func() {
 				ui.Row(c).WidthPercent(100).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, title).FontSize(styles.TextSM).FontWeight(600).TextColor(tok.ColorTextPrimary).Grow(1).SingleLine().TruncateMiddle()
+					if liveStatus != "" {
+						renderAgentSessionLiveBadge(c, tok, liveStatus, false, act.Translate)
+					}
 					if h.Pinned {
 						kit.StatusPill(c, tok, act.Translate("Pinned"), styles.ToneAccent, false)
 					}

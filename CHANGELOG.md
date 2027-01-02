@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.1.76
+
+### 中文
+
+- **新增**：远程 AI Agent 上线「智脑协同」多代理并行模式，支持由一位智脑拆解任务、在独立隔离分支并行调度多名子代理协作开发，并通过三方预检合并一键安全合入主工作区。
+- **修复**：彻底解决远程 AI Agent 切换对话、新建对话或切换目录导致运行中任务中断的问题，支持宿主机多对话并发保活、侧边栏实时运行状态徽标与待审批一键切回。
+- **修复**：修复网络波动断连导致远程对话失效的问题，全端支持静默自动重连与中继降级续接实时输出，重新连入同一主机可自动恢复上次对话，原生命令行终端支持断线保活续接。
+- **修复**：重构单轮回复排版，按真实发生顺序混排思考、正文与连续命令折叠步骤组，从历史记录重载后同样严格保序，彻底解决文字与命令顺序错乱。
+- **优化**：锁定流式输出上翻阅读视口不再被强行拉回底部，发送后实时显示准备与启动阶段进度，修复中文输入法回车误发、全画布拖拽附件、默认隐藏空目录与会话标题清洗。
+
+#### 技术细节
+
+- 智脑协同多代理编排（Agent Crew：`internal/protocol/agent_cli_crew.go`、`internal/agentcli/{git_worktree_include,git_worktree_merge,git_worktree_snapshot,orch_cli,orch_preamble,orch_rpc}.go`、`internal/agentapp/agent_cli_crew_*.go`、`internal/mcpsrv/{sessions_crew,sessions_crew_events}.go`、`cmd/deskpeer/{session_agent_crew*,ui_n4/session/agent_crew_*,uibridge/agent_crew_state.go}`、`android/.../{AgentCrewReducer,N4AgentCrew*}.kt`、`ios/.../{AgentCrewState,N4AgentCrew*}.swift`）：
+  - 新增三端对齐的 `crew_start`/`crew_action`/`crew_send`/`crew_gate_resolve`/`crew_snapshot`/`crew_list` 协议、`.worktreeinclude` 安全环境文件引导、三方预集成合并与 `GitCheckpoint` 可回滚应用；本地 `127.0.0.1:0` 回环 `orch` 控制面通过 256-bit 令牌严格区分智脑与单 Worker 能力边界；智脑派工后休眠零 Token 消耗、800ms 合并唤醒，全局任务槽扩至 10 路且由 `mergeMu` 与本地磁盘策略 fail-closed 监听护航。
+- 跨对话后台保活、非破坏性重连、1:1 时间线分块与体验重构（`L-246`、`L-247`：`internal/protocol/agent_cli.go`、`internal/agentcli/{history_blocks,history_transcript*}.go`、`internal/agentapp/{agent_cli_bg_switch,agent_cli_pty_park,agent_cli_pty,agent_cli_session,agent_cli_control,agent_cli_framing}.go`、`cmd/deskpeer/{session_agent_reattach*,session_agent_reconnect,session_agent_chat,session_agent_view,ui_n4/session/agent_timeline_blocks,ui_n4/session/agent_sidebar_row,uibridge/agent_timeline*,uibridge/agent_ux_helpers}.go`、`android/.../{AgentBackgroundReattach,AgentMessageTimeline,AgentSessionController,AgentStreamReducer,N4AgentMessageTimeline,N4AgentConversationBadges}.kt`、`ios/.../{AgentBackgroundReattach,AgentMessageTimeline,AgentSessionState,N4AgentMessageTimelineView}.swift`）：
+  - 三端导航切换改用前景解绑（不再误发 `AgentMsgCancel`），宿主机以按 `runID` 追踪的 `agentActiveRuns` 支持多对话并发并在 `history_load` 自动 `SubscribeAndReplay` 重绑实时流；断线期间保留活跃 `runId`/`taskId` 与运行态，三端支持 3 次静默自动重连（P2P 失败降级 TURN，显式 `TypeSessionEnd` 不触发、后台标签不抢焦点）、每设备最近会话自动恢复与号主 Raw PTY 90 秒驻留（独立 Runner + 64 KiB 保序环缓冲 + `parkGen` 定时器防竞态）。
+  - 协议新增向后兼容的 `AgentHistoryToolItem.ID` 与 `AgentHistoryMessage.Blocks`（全解析器落盘保序、56 KiB 分帧裁剪），三端按真实顺序渲染 `thinking → text → collapsible tool_group`，配黏性滚动锁定、80 行/6 KiB 流式工具输出截断、首字前阶段回执（安全检查点 → 启动进程 → 等待响应）、桌面端 `IMEComposing` 回车守卫与单层文件拖拽、空盘符/空目录默认隐藏及 ASCII 安全 `SanitizeConversationTitle`。
+
+### English
+
+- **New**: Added Agent Crew multi-agent orchestration in Remote AI Agent, enabling a coordinator to split tasks across isolated parallel branches and safely preview and merge results back into your workspace.
+- **Fixed**: Fixed switching conversations, starting a new chat, or changing folders stopping active AI tasks; multiple conversations now keep running in the background with live sidebar badges and one-tap approval switching.
+- **Fixed**: Fixed network drops breaking active AI conversations; all clients now silently auto-reconnect with automatic relay fallback, restore your last session on re-entry, and keep host raw CLI terminals alive across brief drops.
+- **Fixed**: Rebuilt assistant turn rendering to interleave thinking, text, and collapsible command step groups in exact chronological order across both live streams and reloaded history.
+- **Improved**: Added sticky scroll locking while reading upward, real-time startup stage progress after sending, Chinese IME Enter safety on Desktop, full-pane file drag-and-drop, cleaner workspace lists, and sanitized session titles.
+
+#### Technical Details
+
+- Agent Crew multi-agent orchestration (`internal/protocol/agent_cli_crew.go`, `internal/agentcli/{git_worktree_include,git_worktree_merge,git_worktree_snapshot,orch_cli,orch_preamble,orch_rpc}.go`, `internal/agentapp/agent_cli_crew_*.go`, `internal/mcpsrv/{sessions_crew,sessions_crew_events}.go`, `cmd/deskpeer/{session_agent_crew*,ui_n4/session/agent_crew_*,uibridge/agent_crew_state.go}`, `android/.../{AgentCrewReducer,N4AgentCrew*}.kt`, `ios/.../{AgentCrewState,N4AgentCrew*}.swift`):
+  - Adds cross-platform `crew_*` messages, `.worktreeinclude` safe env bootstrapping, 3-way integration merge previews with `GitCheckpoint` rollback, loopback `127.0.0.1:0` `orch` RPC with 256-bit coordinator/worker token isolation, zero-token coordinator sleep with 800ms coalesced wakeups, 10 concurrent host task slots, per-crew `mergeMu` serialization, and fail-closed disk policy watching.
+- Background conversation persistence, non-destructive reconnect, chronological timeline blocks, and UX overhaul (`L-246`, `L-247`: `internal/protocol/agent_cli.go`, `internal/agentcli/{history_blocks,history_transcript*}.go`, `internal/agentapp/{agent_cli_bg_switch,agent_cli_pty_park,agent_cli_pty,agent_cli_session,agent_cli_control,agent_cli_framing}.go`, `cmd/deskpeer/**`, `android/**`, `ios/**`):
+  - Replaces navigation cancels with foreground detach across all 3 clients, introduces per-`runID` `agentActiveRuns` concurrency and automatic `SubscribeAndReplay` reattach on `history_load`, preserves active run/task state across drops with 3-attempt silent auto-reconnect (P2P-to-TURN fallback, never on explicit `TypeSessionEnd`, no background tab focus steal), adds per-device last-session resume, and parks trusted owner raw PTYs for 90s with dedicated runners and ordered 64 KiB output buffering.
+  - Extends `AgentHistoryMessage` with backwards-compatible `Blocks` and tool IDs across all transcript parsers and 56 KiB frame packing, renders chronological `thinking -> text -> tool_group` timelines on Desktop (N4/12T), Android, and iOS, and adds sticky scroll locking, 80-line/6 KiB streaming output caps, pre-first-token host stage milestones, Desktop `IMEComposing` Enter protection, single-layer drag-and-drop, bare OS drive root filtering, and UTF-8-safe `SanitizeConversationTitle`.
+
 ## 0.1.75
 
 ### 中文

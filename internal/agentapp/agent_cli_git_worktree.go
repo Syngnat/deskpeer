@@ -329,7 +329,7 @@ func (s *liveSession) handleAgentArenaRun(msg protocol.AgentMessage) {
 			return
 		}
 	}
-	s.stopAgentHistoryWatch()
+	s.stopAgentHistoryWatchForConversation(msg.ConversationID)
 
 	launchedCount := 0
 	for _, resolved := range resolvedList {
@@ -370,13 +370,22 @@ func (s *liveSession) handleAgentArenaRun(msg protocol.AgentMessage) {
 			Mode:           msg.Mode,
 			ApprovalPolicy: msg.ApprovalPolicy,
 		}
-		s.agentMu.Lock()
-		runGen := s.agentRunGen
-		s.agentMu.Unlock()
+		runGen, release, ok := s.acquireAgentRunSlot(runID, runID, resolved.ID, "")
+		if !ok {
+			s.agentMu.Lock()
+			runGen = s.agentRunGen
+			s.agentMu.Unlock()
+		}
 		wtPath := wtInfo.Path
 		if !s.spawnAgentWorker(func() {
-			s.handleAgentRunWithWorktree(runMsg, runGen, nil, realCwd, wtPath, policy.AllowedRoots)
+			if release != nil {
+				defer release()
+			}
+			s.handleAgentRunWithWorktree(runMsg, runGen, release, realCwd, wtPath, policy.AllowedRoots)
 		}) {
+			if release != nil {
+				release()
+			}
 			rmCtx, rmCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = agentcli.RemoveTaskWorktreeInRoots(rmCtx, realCwd, wtPath, policy.AllowedRoots)
 			rmCancel()

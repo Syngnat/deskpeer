@@ -177,14 +177,29 @@ func appendBoundedAssistantTool(cur *protocol.AgentHistoryMessage, item protocol
 		cur.TotalTools = len(cur.Tools)
 	}
 	cur.TotalTools++
+	nextSeq := cur.TotalTools
 	if len(cur.Tools) >= maxTranscriptToolsPerMsg {
 		// Drop the oldest tool so long-running turns always retain the most recent
-		// commands, file edits, and currently running actions.
+		// commands, file edits, and currently running actions, and prune its
+		// corresponding chronological block.
+		evictedID := cur.Tools[0].ID
 		copy(cur.Tools, cur.Tools[1:])
+		activePrefix := cur.Tools[:len(cur.Tools)-1]
+		item.ID = assignDeterministicToolID(activePrefix, item.ID, nextSeq)
 		cur.Tools[len(cur.Tools)-1] = item
+		cur.Blocks = pruneHistoryBlocksByToolID(cur.Blocks, evictedID)
+		cur.Blocks = append(cur.Blocks, protocol.AgentHistoryBlock{
+			Kind:   "tool",
+			ToolID: item.ID,
+		})
 		return len(cur.Tools) - 1
 	}
+	item.ID = assignDeterministicToolID(cur.Tools, item.ID, nextSeq)
 	cur.Tools = append(cur.Tools, item)
+	cur.Blocks = append(cur.Blocks, protocol.AgentHistoryBlock{
+		Kind:   "tool",
+		ToolID: item.ID,
+	})
 	return len(cur.Tools) - 1
 }
 
@@ -232,16 +247,20 @@ func appendToolTrackedByIDAndOpen(
 	if cur == nil {
 		return
 	}
+	trimmedID := strings.TrimSpace(id)
+	if strings.TrimSpace(item.ID) == "" && trimmedID != "" {
+		item.ID = trimmedID
+	}
 	evicted := len(cur.Tools) >= maxTranscriptToolsPerMsg
 	idx := appendBoundedAssistantTool(cur, item)
 	if evicted && byID != nil {
 		shiftToolIndexMapAndOpen(byID, openIDs)
 	}
-	if id = strings.TrimSpace(id); id != "" && byID != nil && idx >= 0 {
-		byID[id] = idx
+	if trimmedID != "" && byID != nil && idx >= 0 {
+		byID[trimmedID] = idx
 	}
-	if id != "" && openIDs != nil && item.Status == "running" {
-		openIDs[id] = struct{}{}
+	if trimmedID != "" && openIDs != nil && item.Status == "running" {
+		openIDs[trimmedID] = struct{}{}
 	}
 }
 

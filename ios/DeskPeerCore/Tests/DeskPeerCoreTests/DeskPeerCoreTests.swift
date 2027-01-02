@@ -3008,15 +3008,17 @@ final class DeskPeerCoreTests: XCTestCase {
         }
         XCTAssertEqual(state, snapshotBeforeStale)
 
-        // 2. Switching workspace, opening history, starting new conversation, and switching agent discard active runs
+        // 2. Switching workspace, opening history, starting new conversation, and switching agent detach active runs to background (not cancelled, isolated from live events, and background session_init upserts recentSessions)
         state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-ws", prompt: "In ws1")
         state = AgentStreamReducer.selectWorkspace(state: state, cwd: "/other")
         XCTAssertNil(state.activeRunId)
+        XCTAssertTrue(state.messages.isEmpty)
+        XCTAssertEqual(state.detachedRuns["r-ws"]?.prompt, "In ws1")
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "r-ws",
             event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "late ws1")
         ))
-        XCTAssertEqual(state.messages.last?.text, "")
+        XCTAssertTrue(state.messages.isEmpty)
 
         state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-hist", prompt: "Before history")
         state = AgentStreamReducer.openHistory(
@@ -3028,7 +3030,7 @@ final class DeskPeerCoreTests: XCTestCase {
         XCTAssertTrue(state.messages.isEmpty)
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "r-hist",
-            event: AgentStreamEvent(kind: AgentStreamEvent.kindSessionInit, conversationId: "wrong-conv")
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindSessionInit, conversationId: "bg-new-conv")
         ))
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
             type: AgentMessage.typeEvent, runId: "r-hist",
@@ -3036,6 +3038,7 @@ final class DeskPeerCoreTests: XCTestCase {
         ))
         XCTAssertTrue(state.messages.isEmpty)
         XCTAssertEqual(state.conversationId, "hist-tui")
+        XCTAssertTrue(state.recentSessions.contains(where: { $0.conversationId == "bg-new-conv" && $0.title == "Before history" }))
 
         // 3. Mode symmetry: opening stream-only history or selecting stream-only agent from .pty returns to .chat
         state = AgentStreamReducer.openHistory(
@@ -3401,18 +3404,20 @@ final class DeskPeerCoreTests: XCTestCase {
             event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, exitCode: 0)
         ))
 
-        // 5. Per-message agentName is preserved after switching agents; prepareForReconnect keeps chat/agent
+        // 5. Switching agents clears stale messages while detached runs capture original agentName; prepareForReconnect keeps chat/agent
+        XCTAssertEqual(state.messages.first(where: { $0.runId == "r-live" && $0.role == .assistant })?.agentName, "Claude Code")
         state = AgentStreamReducer.selectAgent(state: state, agentId: "codex")
+        XCTAssertTrue(state.messages.isEmpty)
         state = AgentStreamReducer.appendUserPrompt(state: state, runId: "r-codex", prompt: "Second task")
-        let firstAssistant = state.messages.first(where: { $0.runId == "r-live" && $0.role == .assistant })
         let secondAssistant = state.messages.first(where: { $0.runId == "r-codex" && $0.role == .assistant })
-        XCTAssertEqual(firstAssistant?.agentName, "Claude Code")
         XCTAssertEqual(secondAssistant?.agentName, "OpenAI Codex")
 
         let reconnected = AgentStreamReducer.prepareForReconnect(state: state)
         XCTAssertEqual(reconnected.messages.count, state.messages.count)
         XCTAssertEqual(reconnected.selectedAgentId, "codex")
-        XCTAssertNil(reconnected.activeRunId)
+        XCTAssertEqual(reconnected.activeRunId, "r-codex")
+        XCTAssertFalse(reconnected.discardedRunIds.contains("r-codex"))
+        XCTAssertEqual(reconnected.messages.last?.statusText, AgentStreamReducer.reconnectingBackgroundStatusText)
 
         // 6. kindError adds runId to discardedRunIds so trailing turn_done after New Chat never creates ghost messages
         state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
@@ -6508,6 +6513,1160 @@ final class DeskPeerCoreTests: XCTestCase {
             )
         ]
         XCTAssertEqual(AgentLiveProgressHelper.latestPendingPromptCueKey(in: cueState), "ap:ap-live")
+    }
+
+    func testAgentCrewProtocolModelsAndReducerLifecycle() throws {
+        // 1. Sparse Go omitempty JSON defaults
+        let sparseCrew = try JSONDecoder().decode(AgentCrewRunSummary.self, from: Data(#"{"crew_id":"c-empty"}"#.utf8))
+        XCTAssertEqual(sparseCrew.crewId, "c-empty")
+        XCTAssertFalse(sparseCrew.mergeClean)
+        XCTAssertEqual(sparseCrew.maxParallel, 0)
+        XCTAssertTrue(sparseCrew.tasks.isEmpty)
+        XCTAssertTrue(sparseCrew.workers.isEmpty)
+        XCTAssertTrue(sparseCrew.gates.isEmpty)
+
+        let sparseTask = try JSONDecoder().decode(AgentTaskSummary.self, from: Data(#"{"task_id":"t-1","status":"running"}"#.utf8))
+        XCTAssertEqual(sparseTask.crewId, "")
+        XCTAssertEqual(sparseTask.dispatchId, "")
+        XCTAssertEqual(sparseTask.crewRole, "")
+
+        // 2. Full wire JSON round-trip for crew_start & crew_snapshot
+        let startMsg = AgentMessage(
+            type: AgentMessage.typeCrewStart,
+            runId: "r-crew-1",
+            agentId: "claude",
+            cwd: "/work/repo",
+            prompt: "Coordinate mobile UI + wire tests",
+            allowedAgents: ["claude", "codex"],
+            maxParallel: 4
+        )
+        let startData = try JSONEncoder().encode(startMsg)
+        let decodedStart = try JSONDecoder().decode(AgentMessage.self, from: startData)
+        XCTAssertEqual(decodedStart.type, AgentMessage.typeCrewStart)
+        XCTAssertEqual(decodedStart.allowedAgents, ["claude", "codex"])
+        XCTAssertEqual(decodedStart.maxParallel, 4)
+
+        let crewSummary = AgentCrewRunSummary(
+            crewId: "crew-ios-1",
+            objective: "Coordinate mobile UI + wire tests",
+            coordinatorId: "claude",
+            coordinatorName: "Claude Code",
+            coordinatorTaskId: "bg-brain-1",
+            conversationId: "conv-ios-1",
+            allowedAgents: ["claude", "codex"],
+            cwd: "/work/repo",
+            baseRef: "HEAD",
+            integrationPath: "/work/repo/.deskpeer-wt/crew-ios-1-int",
+            integrationBranch: "deskpeer/crew-ios-1-int",
+            mergeClean: false,
+            totalChangedFiles: 3,
+            totalAdditions: 95,
+            totalDeletions: 12,
+            status: AgentCrewPolicy.statusWaitingWorkers,
+            statusNote: "Sleeping for workers (0 tokens)",
+            maxParallel: 4,
+            needsYouCount: 2,
+            tasks: [
+                AgentCrewTask(taskId: "t1", title: "Wire parity", status: AgentCrewPolicy.taskCompleted),
+                AgentCrewTask(taskId: "t2", title: "N4 UI", deps: ["t1"], assignedDispatchId: "d2", agentId: "codex", role: "builder", status: AgentCrewPolicy.taskDispatched)
+            ],
+            workers: [
+                AgentCrewWorker(
+                    dispatchId: "d2",
+                    taskId: "t2",
+                    backgroundTaskId: "bg-w2",
+                    label: "n4-ui",
+                    role: "builder",
+                    agentId: "codex",
+                    agentName: "Codex",
+                    worktreeMode: "new-child",
+                    worktreePath: "/work/repo/.deskpeer-wt/d2",
+                    branch: "deskpeer/d2",
+                    lifecycle: AgentCrewPolicy.workerRunning,
+                    changedFiles: 2,
+                    additions: 60,
+                    deletions: 4,
+                    progressNote: "Building dock",
+                    pendingApproval: AgentApprovalRequest(id: "ap-w2", action: "shell", title: "swift test")
+                )
+            ],
+            gates: [
+                AgentCrewGate(
+                    gateId: "gate-1",
+                    taskId: "t2",
+                    dispatchId: "d2",
+                    workerLabel: "n4-ui",
+                    question: "Apply compact pill layout?",
+                    options: ["Yes", "No"],
+                    status: AgentCrewPolicy.gateOpen
+                )
+            ],
+            createdAt: 1000,
+            updatedAt: 1020
+        )
+        let snapData = try JSONEncoder().encode(AgentMessage(type: AgentMessage.typeCrewSnapshot, crew: crewSummary))
+        let decodedSnap = try JSONDecoder().decode(AgentMessage.self, from: snapData)
+        XCTAssertEqual(decodedSnap.crew, crewSummary)
+
+        // 3. Slash command & reconnect catalog restoration
+        XCTAssertEqual(AgentCrewReducer.parseCrewSlashGoal("/crew Ship it"), "Ship it")
+        XCTAssertEqual(AgentCrewReducer.parseCrewSlashGoal("／CREW"), "")
+        XCTAssertNil(AgentCrewReducer.parseCrewSlashGoal("/crews nope"))
+        XCTAssertTrue(AgentSlashCommand.matching("/cr").contains(.crew))
+
+        let claude = AgentDescriptor(id: "claude", name: "Claude", available: true, supportsStream: true, supportsPty: true)
+        var state = AgentStreamReducer.reduce(
+            state: AgentSessionState(),
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: [claude],
+                    allowedRoots: ["/work/repo"],
+                    defaultAgentId: "claude",
+                    defaultCwd: "/work/repo",
+                    supportsCrew: true,
+                    activeCrews: [crewSummary]
+                )
+            )
+        )
+        XCTAssertTrue(state.supportsCrew)
+        XCTAssertEqual(state.activeCrew?.crewId, "crew-ios-1")
+        XCTAssertTrue(AgentCrewReducer.isCrewComputeActive(state.activeCrew))
+        XCTAssertEqual(AgentCrewReducer.completedTaskCount(crewSummary), 1)
+        XCTAssertEqual(AgentCrewReducer.effectiveNeedsYouCount(state.activeCrew), 2)
+        XCTAssertTrue(AgentCrewReducer.shouldTriggerNeedsYouHaptic(prevCount: 0, nextCount: 2))
+
+        // Optimistic Needs You resolution
+        AgentCrewReducer.resolveGateOptimistic(crewId: "crew-ios-1", gateId: "gate-1", resolution: "Yes", in: &state)
+        AgentCrewReducer.resolveWorkerApprovalOptimistic(approvalId: "ap-w2", decision: AgentCockpitPolicy.approvalAllowOnce, optionId: nil, in: &state)
+        XCTAssertEqual(AgentCrewReducer.effectiveNeedsYouCount(state.activeCrew), 0)
+
+        // 4. Ready to apply & virtual-clock two-tap confirmation (L-108)
+        var readyCrew = crewSummary
+        readyCrew.status = AgentCrewPolicy.statusReadyToApply
+        readyCrew.mergeClean = true
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(type: AgentMessage.typeCrewSnapshot, crew: readyCrew))
+        XCTAssertTrue(AgentCrewReducer.isCrewReadyToApply(state.activeCrew))
+
+        XCTAssertFalse(AgentCrewReducer.armOrConfirmTwoTapAction(AgentCrewPolicy.actionApplyIntegration, nowMs: 1_000, in: &state))
+        XCTAssertEqual(state.armedCrewAction, AgentCrewPolicy.actionApplyIntegration)
+        // Expired window (> 4000ms) re-arms instead of confirming
+        XCTAssertFalse(AgentCrewReducer.armOrConfirmTwoTapAction(AgentCrewPolicy.actionApplyIntegration, nowMs: 7_000, in: &state))
+        // Second tap within 4000ms confirms
+        XCTAssertTrue(AgentCrewReducer.armOrConfirmTwoTapAction(AgentCrewPolicy.actionApplyIntegration, nowMs: 9_000, in: &state))
+        XCTAssertEqual(state.armedCrewAction, "")
+    }
+
+    func testBackgroundRunPersistenceAcrossConversationSwitchesAndSeamlessLiveReattach() {
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)
+        let codex = AgentDescriptor(id: "codex", name: "Codex", available: true, supportsStream: true, supportsPty: true)
+        var st = AgentStreamReducer.reduce(
+            state: AgentSessionState(),
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: [claude, codex],
+                    allowedRoots: ["/repo", "/other"],
+                    defaultAgentId: "claude",
+                    defaultCwd: "/repo",
+                    recentSessions: [
+                        AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-a", title: "Conv A", updatedAt: 100),
+                    ],
+                    supportsTasks: true
+                )
+            )
+        )
+
+        // 1. Open Conv A with prior history and start Run A
+        st = AgentStreamReducer.openHistory(
+            state: st,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-a", title: "Conv A")
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                agentId: "claude",
+                conversationId: "conv-a",
+                messages: [
+                    AgentHistoryMessage(role: "user", text: "Prior Q1"),
+                    AgentHistoryMessage(role: "assistant", text: "Prior A1"),
+                ],
+                totalMessages: 2
+            )
+        )
+        XCTAssertEqual(st.messages.count, 2)
+
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "run-a", prompt: "Implement feature A")
+        XCTAssertEqual(st.activeRunId, "run-a")
+        XCTAssertTrue(st.isRunning)
+
+        // 2. Switch to New Chat -> Run A is detached (not cancelled), Run B can start concurrently, Run A events do not leak
+        st = AgentStreamReducer.startNewConversation(state: st)
+        XCTAssertNil(st.activeRunId)
+        XCTAssertFalse(st.isRunning)
+        XCTAssertTrue(st.discardedRunIds.contains("run-a"))
+        XCTAssertEqual(st.detachedRuns["run-a"]?.prompt, "Implement feature A")
+
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "run-b", prompt: "Parallel bugfix B")
+        XCTAssertEqual(st.activeRunId, "run-b")
+        XCTAssertEqual(st.lastSeq, 0)
+
+        // Live event from background Run A (high seq = 40) must neither leak text nor pollute Run B's lastSeq!
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-a",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "BG_LEAK", seq: 40),
+                taskId: "run-a",
+                seq: 40
+            )
+        )
+        XCTAssertEqual(st.lastSeq, 0)
+        XCTAssertFalse(st.messages.contains(where: { $0.text.contains("BG_LEAK") }))
+
+        // task_update for Run A populates st.tasks while keeping Run B active in foreground
+        let taskA = AgentTaskSummary(
+            taskId: "run-a",
+            runId: "run-a",
+            agentId: "claude",
+            agentName: "Claude Code",
+            cwd: "/repo",
+            conversationId: "conv-a",
+            title: "Implement feature A",
+            status: AgentCockpitPolicy.taskStatusRunning,
+            lastSeq: 3,
+            createdAt: 1_700_000_010,
+            updatedAt: 1_700_000_020
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeTaskUpdate, taskId: "run-a", task: taskA)
+        )
+        XCTAssertEqual(st.activeRunId, "run-b")
+
+        // 3. Switch back to Conv A -> pre-attaches activeRunId="run-a" from st.tasks (un-ignoring "run-a", lastSeq=0)
+        st = AgentStreamReducer.openHistory(
+            state: st,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-a", title: "Conv A")
+        )
+        XCTAssertEqual(st.activeRunId, "run-a")
+        XCTAssertEqual(st.activeTaskId, "run-a")
+        XCTAssertEqual(st.lastSeq, 0)
+        XCTAssertFalse(st.discardedRunIds.contains("run-a"))
+        XCTAssertTrue(st.isRunning)
+
+        // Brand-new background Run B receives session_init(conv-b) while detached -> upserted into recentSessions without clobbering Conv A!
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-b",
+                agentId: "claude",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindSessionInit, conversationId: "conv-b"),
+                taskId: "run-b"
+            )
+        )
+        XCTAssertEqual(st.conversationId, "conv-a")
+        XCTAssertTrue(st.recentSessions.contains(where: { $0.conversationId == "conv-b" && $0.title == "Parallel bugfix B" }))
+
+        // 4. Test Order A: task_subscribed + replay arrive BEFORE history_messages (with duplicate replay batch + trailing partial disk assistant)
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeTaskSubscribed, taskId: "run-a", lastSeq: 3, task: taskA)
+        )
+        let replayBatch: [AgentMessage] = [
+            AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-a",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindThinkingDelta, text: "Analyzing A...", seq: 1),
+                taskId: "run-a",
+                seq: 1,
+                replay: true
+            ),
+            AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-a",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t1", toolName: "bash", toolSummary: "swift test", seq: 2),
+                taskId: "run-a",
+                seq: 2,
+                replay: true
+            ),
+            AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-a",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "Halfway through A", seq: 3),
+                taskId: "run-a",
+                seq: 3,
+                replay: true
+            ),
+        ]
+        for evMsg in replayBatch {
+            st = AgentStreamReducer.reduce(state: st, message: evMsg)
+        }
+        // Duplicate task_subscribed + replay batch must not duplicate text
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeTaskSubscribed, taskId: "run-a", lastSeq: 3, task: taskA)
+        )
+        for evMsg in replayBatch {
+            st = AgentStreamReducer.reduce(state: st, message: evMsg)
+        }
+
+        // Now history_messages arrives while activeRunId == "run-a" is already streaming
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                agentId: "claude",
+                conversationId: "conv-a",
+                messages: [
+                    AgentHistoryMessage(role: "user", text: "Prior Q1"),
+                    AgentHistoryMessage(role: "assistant", text: "Prior A1"),
+                    AgentHistoryMessage(role: "user", text: "Implement feature A"),
+                    AgentHistoryMessage(role: "assistant", text: "Partial disk assistant", inProgress: true),
+                ],
+                totalMessages: 4,
+                inProgress: false
+            )
+        )
+        XCTAssertEqual(st.messages.count, 4)
+        XCTAssertEqual(st.messages[0].text, "Prior Q1")
+        XCTAssertEqual(st.messages[1].text, "Prior A1")
+        XCTAssertFalse(st.messages[1].isStreaming)
+        XCTAssertEqual(st.messages[2].role, .user)
+        XCTAssertEqual(st.messages[2].text, "Implement feature A")
+        XCTAssertEqual(st.messages[3].role, .assistant)
+        XCTAssertEqual(st.messages[3].runId, "run-a")
+        XCTAssertTrue(st.messages[3].isStreaming)
+        XCTAssertNotNil(st.messages[3].startedAt)
+        XCTAssertEqual(st.messages[3].thinking, "Analyzing A...")
+        XCTAssertEqual(st.messages[3].text, "Halfway through A")
+        XCTAssertEqual(st.messages[3].tools.count, 1)
+        XCTAssertEqual(st.messages[3].tools[0].status, .running)
+
+        // Explicit Stop (discardActiveRun) settles Run A as cancelled
+        st = AgentStreamReducer.discardActiveRun(state: st)
+        XCTAssertNil(st.activeRunId)
+        XCTAssertFalse(st.isRunning)
+        XCTAssertTrue(st.messages[3].isCancelled)
+
+        // 5. Test Order B on Conv B: history_messages arrives FIRST, followed by host-pushed task_subscribed + replay
+        st = AgentStreamReducer.openHistory(
+            state: st,
+            item: st.recentSessions.first(where: { $0.conversationId == "conv-b" })!
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                agentId: "claude",
+                conversationId: "conv-b",
+                messages: [],
+                inProgress: false
+            )
+        )
+        let taskB = AgentTaskSummary(
+            taskId: "run-b",
+            runId: "run-b",
+            agentId: "claude",
+            cwd: "/repo",
+            conversationId: "conv-b",
+            title: "Parallel bugfix B",
+            status: AgentCockpitPolicy.taskStatusRunning,
+            lastSeq: 1
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeTaskSubscribed, taskId: "run-b", lastSeq: 1, task: taskB)
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-b",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "Run B live stream", seq: 1),
+                taskId: "run-b",
+                seq: 1,
+                replay: true
+            )
+        )
+        XCTAssertEqual(st.activeRunId, "run-b")
+        XCTAssertTrue(st.isRunning)
+        XCTAssertEqual(st.messages.count, 2)
+        XCTAssertEqual(st.messages[0].text, "Parallel bugfix B")
+        XCTAssertEqual(st.messages[1].text, "Run B live stream")
+        XCTAssertTrue(st.messages[1].isStreaming)
+
+        // 6. Race test #1 (rapid Conv B -> New Chat before task_subscribed must not hijack) & Race test #2 (pre-replay live seq=4 + task_update before task_subscribed + replay 1..4)
+        st = AgentStreamReducer.startNewConversation(state: st)
+        let convBItem = st.recentSessions.first(where: { $0.conversationId == "conv-b" })!
+        st = AgentStreamReducer.openHistory(state: st, item: convBItem)
+        st = AgentStreamReducer.startNewConversation(state: st)
+        var taskB4 = taskB
+        taskB4.lastSeq = 4
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeTaskSubscribed, taskId: "run-b", lastSeq: 4, task: taskB4)
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-b",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "STALE_HIJACK", seq: 1),
+                taskId: "run-b",
+                seq: 1,
+                replay: true
+            )
+        )
+        XCTAssertEqual(st.conversationId, "")
+        XCTAssertNil(st.activeRunId)
+        XCTAssertTrue(st.messages.isEmpty)
+
+        // Re-open Conv B (st.tasks lists run-b -> awaitingReattachReplay = true), inject live seq=4 + task_update(lastSeq=4) BEFORE task_subscribed + replay(1..4)
+        st = AgentStreamReducer.openHistory(state: st, item: convBItem)
+        XCTAssertTrue(st.awaitingReattachReplay)
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-b",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "4", seq: 4),
+                taskId: "run-b",
+                seq: 4,
+                replay: false
+            )
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeTaskUpdate, taskId: "run-b", task: taskB4)
+        )
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(type: AgentMessage.typeTaskSubscribed, taskId: "run-b", lastSeq: 4, task: taskB4)
+        )
+        for s in Int64(1)...Int64(4) {
+            st = AgentStreamReducer.reduce(
+                state: st,
+                message: AgentMessage(
+                    type: AgentMessage.typeEvent,
+                    runId: "run-b",
+                    event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "\(s)", seq: s),
+                    taskId: "run-b",
+                    seq: s,
+                    replay: true
+                )
+            )
+        }
+        XCTAssertFalse(st.awaitingReattachReplay)
+        XCTAssertEqual(st.messages.last?.text, "1234")
+        XCTAssertEqual(st.lastSeq, 4)
+    }
+
+    func testCR1AndCR7BackgroundCompletionFastFinishHistoryRaceTaskNotFoundAndSwitchCleanup() {
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)
+        let codex = AgentDescriptor(id: "codex", name: "OpenAI Codex", available: true, supportsStream: true, supportsPty: true)
+        let base = AgentStreamReducer.reduce(
+            state: AgentSessionState(),
+            message: AgentMessage(
+                type: AgentMessage.typeCatalog,
+                catalog: AgentCatalog(
+                    agents: [claude, codex],
+                    allowedRoots: ["/repo", "/other"],
+                    defaultAgentId: "claude",
+                    defaultCwd: "/repo",
+                    supportsTasks: true
+                )
+            )
+        )
+
+        // 1. CR #1A: Background turn_done / error updates state.tasks to terminal and removes finished run from detachedRuns
+        var st = AgentStreamReducer.openHistory(
+            state: base,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-bg", title: "BG Conv")
+        )
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "run-bg-done", prompt: "Background task")
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeTaskUpdate,
+                taskId: "run-bg-done",
+                task: AgentTaskSummary(
+                    taskId: "run-bg-done",
+                    runId: "run-bg-done",
+                    agentId: "claude",
+                    cwd: "/repo",
+                    conversationId: "conv-bg",
+                    title: "Background task",
+                    status: AgentCockpitPolicy.taskStatusRunning
+                )
+            )
+        )
+        st = AgentStreamReducer.startNewConversation(state: st)
+        XCTAssertNotNil(st.detachedRuns["run-bg-done"])
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-bg-done",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "conv-bg", exitCode: 0),
+                taskId: "run-bg-done"
+            )
+        )
+        XCTAssertNil(st.detachedRuns["run-bg-done"])
+        XCTAssertEqual(st.tasks.first(where: { $0.taskId == "run-bg-done" })?.status, AgentCockpitPolicy.taskStatusDone)
+
+        // Re-opening conv-bg must NOT re-attach the already-finished task!
+        st = AgentStreamReducer.openHistory(
+            state: st,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-bg", title: "BG Conv")
+        )
+        XCTAssertNil(st.activeRunId)
+        XCTAssertFalse(st.awaitingReattachReplay)
+        XCTAssertTrue(st.messages.isEmpty)
+
+        // Terminal task_list_result / task_update also purge detachedRuns
+        st = AgentStreamReducer.appendUserPrompt(state: st, runId: "run-bg-list", prompt: "List cleanup")
+        st = AgentStreamReducer.startNewConversation(state: st)
+        XCTAssertNotNil(st.detachedRuns["run-bg-list"])
+        st = AgentStreamReducer.reduce(
+            state: st,
+            message: AgentMessage(
+                type: AgentMessage.typeTaskListResult,
+                tasks: [AgentTaskSummary(taskId: "run-bg-list", runId: "run-bg-list", agentId: "claude", cwd: "/repo", status: AgentCockpitPolicy.taskStatusCancelled)]
+            )
+        )
+        XCTAssertNil(st.detachedRuns["run-bg-list"])
+
+        // 2. CR #1B: history_messages vs fast-finish race (task_subscribed(done) arrives BEFORE history_messages)
+        var fastSt = base
+        fastSt.tasks = [
+            AgentTaskSummary(
+                taskId: "run-fast",
+                runId: "run-fast",
+                agentId: "claude",
+                cwd: "/repo",
+                conversationId: "conv-fast",
+                title: "Fast prompt",
+                status: AgentCockpitPolicy.taskStatusRunning
+            )
+        ]
+        fastSt = AgentStreamReducer.openHistory(
+            state: fastSt,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-fast", title: "Fast Conv")
+        )
+        fastSt.pendingHistoryLoadRequestId = "req-fast-hist"
+        XCTAssertEqual(fastSt.activeRunId, "run-fast")
+        XCTAssertEqual(fastSt.messages.count, 2)
+
+        fastSt = AgentStreamReducer.reduce(
+            state: fastSt,
+            message: AgentMessage(
+                type: AgentMessage.typeTaskSubscribed,
+                taskId: "run-fast",
+                task: AgentTaskSummary(
+                    taskId: "run-fast",
+                    runId: "run-fast",
+                    agentId: "claude",
+                    cwd: "/repo",
+                    conversationId: "conv-fast",
+                    title: "Fast prompt",
+                    status: AgentCockpitPolicy.taskStatusDone
+                )
+            )
+        )
+        XCTAssertNil(fastSt.activeRunId)
+        fastSt = AgentStreamReducer.reduce(
+            state: fastSt,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                requestId: "req-fast-hist",
+                agentId: "claude",
+                conversationId: "conv-fast",
+                messages: [
+                    AgentHistoryMessage(role: "user", text: "Prior Q"),
+                    AgentHistoryMessage(role: "assistant", text: "Prior A"),
+                    AgentHistoryMessage(role: "user", text: "Fast prompt"),
+                    AgentHistoryMessage(role: "assistant", text: "Full disk answer"),
+                ],
+                totalMessages: 4
+            )
+        )
+        XCTAssertEqual(fastSt.messages.map(\.text), ["Prior Q", "Prior A", "Fast prompt", "Full disk answer"])
+
+        // 3. CR #1C: task_not_found during awaitingReattachReplay clears activeRunId, awaitingReattachReplay, stale detachedRuns/tasks, and settles placeholders
+        var evSt = base
+        evSt.tasks = [
+            AgentTaskSummary(
+                taskId: "run-evicted",
+                runId: "run-evicted",
+                agentId: "claude",
+                cwd: "/repo",
+                conversationId: "conv-evicted",
+                title: "Evicted prompt",
+                status: AgentCockpitPolicy.taskStatusRunning
+            )
+        ]
+        evSt.detachedRuns["run-evicted"] = AgentDetachedRun(runId: "run-evicted", agentId: "claude", cwd: "/repo", conversationId: "conv-evicted", prompt: "Evicted prompt")
+        evSt = AgentStreamReducer.openHistory(
+            state: evSt,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-evicted", title: "Evicted Conv")
+        )
+        evSt.pendingHistoryLoadRequestId = "req-ev-hist"
+        evSt.pendingTaskSubscribeRequestId = "req-ev-sub"
+        XCTAssertTrue(evSt.awaitingReattachReplay)
+
+        evSt = AgentStreamReducer.reduce(
+            state: evSt,
+            message: AgentMessage(type: AgentMessage.typeError, requestId: "req-ev-sub", error: "task not found", errorCode: "task_not_found")
+        )
+        XCTAssertNil(evSt.activeRunId)
+        XCTAssertFalse(evSt.awaitingReattachReplay)
+        XCTAssertTrue(evSt.detachedRuns.isEmpty)
+        XCTAssertTrue(evSt.tasks.isEmpty)
+        XCTAssertNil(evSt.errorBanner)
+        XCTAssertTrue(evSt.messages.allSatisfy { !$0.isStreaming })
+
+        evSt = AgentStreamReducer.reduce(
+            state: evSt,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                requestId: "req-ev-hist",
+                agentId: "claude",
+                conversationId: "conv-evicted",
+                messages: [
+                    AgentHistoryMessage(role: "user", text: "Evicted prompt"),
+                    AgentHistoryMessage(role: "assistant", text: "Disk reply"),
+                ],
+                totalMessages: 2
+            )
+        )
+        XCTAssertEqual(evSt.messages.map(\.text), ["Evicted prompt", "Disk reply"])
+
+        // 4. CR #7: selectAgent detaches BEFORE mutating selectedAgentId, and selectAgent/selectWorkspace/openHistory/startNewConversation/turnDone/error clear pendingApproval & pendingQuestion
+        var switchSt = base
+        switchSt.activeRunId = "run-orig-agent"
+        switchSt.activeTaskId = "run-orig-agent"
+        switchSt.messages = [
+            AgentChatMessage(id: "run-orig-agent-user", runId: "run-orig-agent", role: .user, text: "Original Claude prompt"),
+            // Assistant bubble with empty agentId verifies detachActiveRunInPlace reads state.selectedAgentId BEFORE selectAgent mutates it!
+            AgentChatMessage(id: "run-orig-agent", runId: "run-orig-agent", role: .assistant, isStreaming: true, agentId: "", agentName: ""),
+        ]
+        switchSt.statusBanner = "Old banner"
+        switchSt.pendingApproval = AgentApprovalRequest(id: "ap-1", title: "Approve?")
+        switchSt.pendingQuestion = AgentQuestionRequest(id: "q-1", title: "Question?")
+        switchSt.steerTargetDispatchId = "disp-1"
+        switchSt.armedCrewAction = AgentCrewPolicy.actionApplyIntegration
+        switchSt.armedCrewActionAtMs = 999
+
+        let afterSelectAgent = AgentStreamReducer.selectAgent(state: switchSt, agentId: "codex")
+        XCTAssertEqual(afterSelectAgent.selectedAgentId, "codex")
+        XCTAssertEqual(afterSelectAgent.detachedRuns["run-orig-agent"]?.agentId, "claude")
+        XCTAssertEqual(afterSelectAgent.detachedRuns["run-orig-agent"]?.agentName, "Claude Code")
+        XCTAssertTrue(afterSelectAgent.messages.isEmpty)
+        XCTAssertNil(afterSelectAgent.statusBanner)
+        XCTAssertNil(afterSelectAgent.pendingApproval)
+        XCTAssertNil(afterSelectAgent.pendingQuestion)
+        XCTAssertNil(afterSelectAgent.steerTargetDispatchId)
+        XCTAssertEqual(afterSelectAgent.armedCrewAction, "")
+        XCTAssertEqual(afterSelectAgent.armedCrewActionAtMs, 0)
+
+        let afterSelectWs = AgentStreamReducer.selectWorkspace(state: switchSt, cwd: "/other")
+        XCTAssertEqual(afterSelectWs.selectedCwd, "/other")
+        XCTAssertTrue(afterSelectWs.messages.isEmpty)
+        XCTAssertNil(afterSelectWs.statusBanner)
+        XCTAssertNil(afterSelectWs.pendingApproval)
+        XCTAssertNil(afterSelectWs.pendingQuestion)
+        XCTAssertNil(afterSelectWs.steerTargetDispatchId)
+        XCTAssertEqual(afterSelectWs.armedCrewAction, "")
+        XCTAssertEqual(afterSelectWs.armedCrewActionAtMs, 0)
+
+        // openHistory (when activeTask == nil), startNewConversation, kindTurnDone, and kindError all clear pendingApproval & pendingQuestion
+        var apSt = AgentStreamReducer.appendUserPrompt(state: base, runId: "run-ap", prompt: "Needs approval")
+        apSt = AgentStreamReducer.reduce(
+            state: apSt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-ap",
+                event: AgentStreamEvent(
+                    kind: AgentStreamEvent.kindApprovalRequest,
+                    approval: AgentApprovalRequest(id: "ap-turn", title: "Run cmd")
+                )
+            )
+        )
+        apSt = AgentStreamReducer.reduce(
+            state: apSt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-ap",
+                event: AgentStreamEvent(
+                    kind: AgentStreamEvent.kindQuestionRequest,
+                    question: AgentQuestionRequest(id: "q-turn", title: "Pick option")
+                )
+            )
+        )
+        XCTAssertNotNil(apSt.pendingApproval)
+        XCTAssertNotNil(apSt.pendingQuestion)
+
+        let afterTurnDone = AgentStreamReducer.reduce(
+            state: apSt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-ap",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, exitCode: 0)
+            )
+        )
+        XCTAssertNil(afterTurnDone.pendingApproval)
+        XCTAssertNil(afterTurnDone.pendingQuestion)
+
+        let afterTurnErr = AgentStreamReducer.reduce(
+            state: apSt,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "run-ap",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindError, error: "failed")
+            )
+        )
+        XCTAssertNil(afterTurnErr.pendingApproval)
+        XCTAssertNil(afterTurnErr.pendingQuestion)
+
+        var idleWithStaleModal = afterTurnDone
+        idleWithStaleModal.pendingApproval = AgentApprovalRequest(id: "ap-stale", title: "Stale")
+        idleWithStaleModal.pendingQuestion = AgentQuestionRequest(id: "q-stale", title: "Stale")
+        let openedInactive = AgentStreamReducer.openHistory(
+            state: idleWithStaleModal,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-inactive", title: "Inactive")
+        )
+        XCTAssertNil(openedInactive.pendingApproval)
+        XCTAssertNil(openedInactive.pendingQuestion)
+
+        let freshNew = AgentStreamReducer.startNewConversation(state: idleWithStaleModal)
+        XCTAssertNil(freshNew.pendingApproval)
+        XCTAssertNil(freshNew.pendingQuestion)
+    }
+
+    func testAgentChronologicalInterleavedTimelineAndHistoryBlocks() {
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)
+        var state = AgentSessionState(
+            catalogLoaded: true,
+            agents: [claude],
+            allowedRoots: ["/repo"],
+            selectedAgentId: "claude",
+            selectedCwd: "/repo",
+            conversationId: "conv-1"
+        )
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "run-1", prompt: "Fix build")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindThinkingDelta, text: "Inspecting target…")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "First I will read the files.")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "tool-1", toolName: "read_file", toolSummary: "a.swift")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "tool-2", toolName: "read_file", toolSummary: "b.swift")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "tool-1", toolSuccess: true)
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolEnd, toolId: "tool-2", toolSuccess: true)
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "Now running tests.")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindApprovalRequest, approval: AgentApprovalRequest(id: "ap-1", title: "Allow swift test"))
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "tool-3", toolName: "bash", toolSummary: "swift test")
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindQuestionRequest, question: AgentQuestionRequest(id: "q-1", title: "Deploy now?"))
+        ))
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-1",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "Done!")
+        ))
+
+        let assistant = state.messages.last!
+        XCTAssertEqual(assistant.text, "First I will read the files.\n\nNow running tests.\n\nDone!")
+        let items = AgentMessageTimelineBuilder.build(from: assistant)
+        XCTAssertEqual(items.count, 8)
+        XCTAssertEqual(items[0], .thinking(id: "run-1-think-0", text: "Inspecting target…"))
+        XCTAssertEqual(items[1], .text(id: "run-1-text-0", text: "First I will read the files."))
+        if case .toolGroup(_, let group1) = items[2] {
+            XCTAssertEqual(group1.map(\.id), ["tool-1", "tool-2"])
+        } else {
+            XCTFail("Expected contiguous toolGroup of 2 tools at index 2")
+        }
+        XCTAssertEqual(items[3], .text(id: "run-1-text-1", text: "Now running tests."))
+        if case .approval(_, let ap) = items[4] {
+            XCTAssertEqual(ap.id, "ap-1")
+        } else {
+            XCTFail("Expected approval at index 4")
+        }
+        if case .toolGroup(_, let group2) = items[5] {
+            XCTAssertEqual(group2.map(\.id), ["tool-3"])
+        } else {
+            XCTFail("Expected single toolGroup at index 5")
+        }
+        if case .question(_, let q) = items[6] {
+            XCTAssertEqual(q.id, "q-1")
+        } else {
+            XCTFail("Expected question at index 6")
+        }
+        XCTAssertEqual(items[7], .text(id: "run-1-text-2", text: "Done!"))
+
+        // History restore: 1:1 blocks with empty-id fallback ("ht-1") + empty-blocks legacy fallback
+        var histState = AgentStreamReducer.openHistory(
+            state: state,
+            item: AgentHistoryItem(agentId: "claude", cwd: "/repo", conversationId: "conv-hist", title: "Hist")
+        )
+        histState.pendingHistoryLoadRequestId = "req-blocks"
+        histState = AgentStreamReducer.reduce(
+            state: histState,
+            message: AgentMessage(
+                type: AgentMessage.typeHistoryMessages,
+                requestId: "req-blocks",
+                agentId: "claude",
+                conversationId: "conv-hist",
+                messages: [
+                    AgentHistoryMessage(role: "user", text: "Run check"),
+                    AgentHistoryMessage(
+                        role: "assistant",
+                        text: "Intro\n\nSummary",
+                        thinking: "Thought",
+                        tools: [
+                            AgentHistoryToolItem(id: "", name: "read", summary: "a.go", status: "success"),
+                            AgentHistoryToolItem(id: "tc-2", name: "bash", summary: "go test", status: "success"),
+                        ],
+                        blocks: [
+                            AgentHistoryBlock(kind: "thinking", text: "Thought"),
+                            AgentHistoryBlock(kind: "text", text: "Intro"),
+                            AgentHistoryBlock(kind: "tool", toolId: "ht-1"),
+                            AgentHistoryBlock(kind: "tool", toolId: "tc-2"),
+                            AgentHistoryBlock(kind: "text", text: "Summary"),
+                        ]
+                    ),
+                    AgentHistoryMessage(
+                        role: "assistant",
+                        text: "Legacy reply",
+                        thinking: "Legacy think",
+                        tools: [AgentHistoryToolItem(id: "", name: "grep", summary: "foo", status: "success")],
+                        blocks: []
+                    ),
+                ]
+            )
+        )
+        XCTAssertEqual(histState.messages.count, 3)
+        let restoredTimeline = AgentMessageTimelineBuilder.build(from: histState.messages[1])
+        XCTAssertEqual(restoredTimeline.count, 4)
+        if case .toolGroup(_, let tools) = restoredTimeline[2] {
+            XCTAssertEqual(tools.map(\.id), ["ht-1", "tc-2"])
+        } else {
+            XCTFail("Expected restored toolGroup at index 2")
+        }
+        let fallbackTimeline = AgentMessageTimelineBuilder.build(from: histState.messages[2])
+        XCTAssertEqual(fallbackTimeline.count, 3)
+        if case .thinking = fallbackTimeline[0], case .toolGroup = fallbackTimeline[1], case .text = fallbackTimeline[2] {
+            // exact fallback order thinking -> tools -> text
+        } else {
+            XCTFail("Expected legacy fallback order thinking -> tools -> text")
+        }
+    }
+
+    func testAgentNonDestructiveDisconnectAutoResumeAndLastSessionStore() {
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)
+        var state = AgentSessionState(
+            catalogLoaded: true,
+            agents: [claude],
+            allowedRoots: ["/repo", "/other"],
+            selectedAgentId: "claude",
+            selectedCwd: "/repo",
+            conversationId: "conv-live",
+            supportsTasks: true
+        )
+        state = AgentStreamReducer.appendUserPrompt(state: state, runId: "run-live", prompt: "Long build")
+        state = AgentStreamReducer.reduce(state: state, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindToolStart, toolId: "t-build", toolName: "bash", toolSummary: "cargo build", seq: 3),
+            seq: 3
+        ))
+        state.detachedRuns["bg-1"] = AgentDetachedRun(runId: "bg-1", taskId: "bg-1", agentId: "claude", cwd: "/other", conversationId: "conv-bg", prompt: "BG")
+        state.tasks = [
+            AgentTaskSummary(taskId: "run-live", runId: "run-live", agentId: "claude", cwd: "/repo", conversationId: "conv-live", title: "Long build", status: "running"),
+            AgentTaskSummary(taskId: "bg-1", runId: "bg-1", agentId: "claude", cwd: "/other", conversationId: "conv-bg", title: "BG", status: "running"),
+        ]
+
+        let paused = AgentStreamReducer.pauseForTransportDisconnect(state: state)
+        let reconnected = AgentStreamReducer.prepareForReconnect(state: paused)
+        XCTAssertEqual(reconnected.activeRunId, "run-live")
+        XCTAssertEqual(reconnected.activeTaskId, "run-live")
+        XCTAssertFalse(reconnected.discardedRunIds.contains("run-live"))
+        XCTAssertNotNil(reconnected.detachedRuns["bg-1"])
+        XCTAssertEqual(reconnected.tasks.count, 2)
+        XCTAssertEqual(reconnected.messages.last?.isStreaming, true)
+        XCTAssertNil(reconnected.messages.last?.error)
+        XCTAssertEqual(reconnected.messages.last?.tools.first?.status, .running)
+        XCTAssertEqual(reconnected.messages.last?.statusText, AgentStreamReducer.reconnectingBackgroundStatusText)
+
+        let cat = AgentCatalog(
+            agents: [claude],
+            allowedRoots: ["/repo", "/other"],
+            defaultAgentId: "claude",
+            defaultCwd: "/repo",
+            supportsTasks: true,
+            activeTasks: reconnected.tasks
+        )
+        let afterCat = AgentStreamReducer.reduce(state: reconnected, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: cat))
+        let plan = AgentPostCatalogPlan.plan(beforeCatalog: reconnected, afterCatalog: afterCat, catalog: cat)
+        XCTAssertEqual(plan.subscribeTaskId, "run-live")
+        XCTAssertEqual(plan.subscribeSinceSeq, 3)
+
+        // Streaming resumes cleanly without dropping events
+        let resumed = AgentStreamReducer.reduce(state: afterCat, message: AgentMessage(
+            type: AgentMessage.typeEvent, runId: "run-live",
+            event: AgentStreamEvent(kind: AgentStreamEvent.kindTextDelta, text: "Build succeeded!", seq: 4),
+            seq: 4
+        ))
+        XCTAssertEqual(resumed.messages.last?.text, "Build succeeded!")
+        XCTAssertEqual(resumed.messages.last?.statusText, "")
+
+        // Fresh session open auto-attaches active non-worker task while skipping worker tasks
+        let workerTask = AgentTaskSummary(taskId: "w-1", runId: "w-1", agentId: "claude", cwd: "/repo", conversationId: "conv-w", title: "Worker", status: "running", crewRole: "worker")
+        let leadTask = AgentTaskSummary(taskId: "lead-1", runId: "lead-1", agentId: "claude", cwd: "/other", conversationId: "conv-lead", title: "Lead task", status: "running", updatedAt: 99)
+        let reopenCat = AgentCatalog(agents: [claude], allowedRoots: ["/repo", "/other"], defaultAgentId: "claude", defaultCwd: "/repo", supportsTasks: true, activeTasks: [workerTask, leadTask])
+        let freshAfter = AgentStreamReducer.reduce(state: AgentSessionState(), message: AgentMessage(type: AgentMessage.typeCatalog, catalog: reopenCat))
+        let reopenPlan = AgentPostCatalogPlan.plan(beforeCatalog: AgentSessionState(), afterCatalog: freshAfter, catalog: reopenCat)
+        XCTAssertEqual(reopenPlan.adoptTask?.taskId, "lead-1")
+        XCTAssertEqual(reopenPlan.subscribeTaskId, "lead-1")
+        XCTAssertEqual(reopenPlan.loadHistoryConversationId, "conv-lead")
+
+        // Per-device UserDefaults last-session persistence & restore
+        let suiteName = "deskpeer.tests.lastsession.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        AgentLastSessionStore.save(deviceId: "host-42", cwd: "/other", agentId: "claude", conversationId: "conv-saved-42", defaults: defaults)
+        let record = AgentLastSessionStore.load(deviceId: "host-42", defaults: defaults)
+        let seeded = AgentLastSessionStore.seedInitialState(from: record)
+        XCTAssertEqual(seeded?.selectedCwd, "/other")
+        XCTAssertEqual(seeded?.selectedAgentId, "claude")
+        XCTAssertEqual(seeded?.conversationId, "conv-saved-42")
+        let idleCat = AgentCatalog(agents: [claude], allowedRoots: ["/repo", "/other"], defaultAgentId: "claude", defaultCwd: "/repo", supportsTasks: true)
+        let idleAfter = AgentStreamReducer.reduce(state: seeded!, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: idleCat))
+        let idlePlan = AgentPostCatalogPlan.plan(beforeCatalog: seeded!, afterCatalog: idleAfter, catalog: idleCat)
+        XCTAssertNil(idlePlan.subscribeTaskId)
+        XCTAssertEqual(idlePlan.loadHistoryConversationId, "conv-saved-42")
+    }
+
+    func testAgentBackgroundBadgesNeedsYouBannerAndWorkspaceHygiene() {
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)
+        var state = AgentSessionState(
+            catalogLoaded: true,
+            agents: [claude],
+            allowedRoots: ["C:\\", "C:\\Projects\\Alpha", "C:\\Projects\\Beta", "C:\\Projects\\EmptyDir"],
+            discoveredWorkspaces: [
+                AgentDiscoveredWorkspace(path: "C:\\", agentIds: ["claude"], allowed: true, sessionCount: 0, lastUsedAt: 999),
+                AgentDiscoveredWorkspace(path: "C:\\Projects\\Alpha", agentIds: ["claude"], allowed: true, sessionCount: 2, lastUsedAt: 100),
+                AgentDiscoveredWorkspace(path: "C:\\Projects\\Beta", agentIds: ["claude"], allowed: true, sessionCount: 1, lastUsedAt: 50),
+                AgentDiscoveredWorkspace(path: "C:\\Projects\\EmptyDir", agentIds: ["claude"], allowed: true, sessionCount: 0, lastUsedAt: 10),
+            ],
+            recentSessions: [
+                AgentHistoryItem(agentId: "claude", cwd: "C:\\Projects\\Alpha", conversationId: "conv-alpha", title: "<USER_REQUEST>Refactor auth</USER_REQUEST>", updatedAt: 100),
+                AgentHistoryItem(agentId: "claude", cwd: "C:\\Projects\\Beta", conversationId: "conv-beta", title: "550e8400-e29b-41d4-a716-446655440000", updatedAt: 50),
+            ],
+            selectedAgentId: "claude",
+            selectedCwd: "C:\\Projects\\Alpha",
+            conversationId: "conv-alpha",
+            supportsTasks: true,
+            tasks: [
+                AgentTaskSummary(taskId: "t-beta", runId: "t-beta", agentId: "claude", cwd: "C:\\Projects\\Beta", conversationId: "conv-beta", title: "<USER_REQUEST>Deploy staging</USER_REQUEST>", status: "awaiting_input", updatedAt: 120),
+                AgentTaskSummary(taskId: "t-done-bg", runId: "t-done-bg", agentId: "claude", cwd: "C:\\Projects\\Beta", conversationId: "conv-bg-2", title: "Agent task", status: "running", updatedAt: 110),
+            ]
+        )
+
+        XCTAssertEqual(AgentBackgroundStatusHelper.badge(forConversationId: "conv-beta", in: state), .awaitingInput)
+        XCTAssertEqual(AgentBackgroundStatusHelper.badge(forConversationId: "conv-bg-2", in: state), .running)
+        let banner = AgentBackgroundStatusHelper.backgroundNeedsYouBanner(in: state)
+        XCTAssertEqual(banner?.conversationId, "conv-beta")
+        XCTAssertEqual(banner?.title, "Deploy staging")
+        XCTAssertEqual(banner?.isAwaitingApproval, false)
+
+        // Detached background completion marks unreadDone, cleared when opened
+        state = AgentStreamReducer.reduce(
+            state: state,
+            message: AgentMessage(
+                type: AgentMessage.typeEvent,
+                runId: "t-done-bg",
+                event: AgentStreamEvent(kind: AgentStreamEvent.kindTurnDone, conversationId: "conv-bg-2", exitCode: 0),
+                taskId: "t-done-bg"
+            )
+        )
+        XCTAssertTrue(state.unreadDoneConversationIds.contains("conv-bg-2"))
+        XCTAssertEqual(AgentBackgroundStatusHelper.badge(forConversationId: "conv-bg-2", in: state), .unreadDone)
+        let openedBg = AgentStreamReducer.openHistory(
+            state: state,
+            item: AgentHistoryItem(agentId: "claude", cwd: "C:\\Projects\\Beta", conversationId: "conv-bg-2", title: "BG")
+        )
+        XCTAssertFalse(openedBg.unreadDoneConversationIds.contains("conv-bg-2"))
+
+        // Clean workspace list: filters bare 0-session C:\ root and hides EmptyDir when hideEmptyWorkspaces == true
+        let groups = AgentProjectTreeBuilder.build(state: state, hideEmptyWorkspaces: true)
+        XCTAssertEqual(groups.map(\.path), ["C:\\Projects\\Alpha", "C:\\Projects\\Beta"])
+        XCTAssertFalse(groups.contains(where: { $0.path == "C:\\" }))
+
+        // Sanitizer + elapsed clock + localized stage statuses
+        XCTAssertEqual(AgentProjectTreeBuilder.currentConversationTitle(state: state), "Refactor auth")
+        XCTAssertEqual(AgentTitleSanitizer.displayTitle("550e8400-e29b-41d4-a716-446655440000", fallback: "Fallback"), "Fallback")
+        XCTAssertEqual(AgentTitleSanitizer.displayTitle("Agent task", fallback: "Fallback"), "Fallback")
+        XCTAssertEqual(AgentLiveProgressHelper.formatElapsedClock(seconds: 5), "00:05")
+        XCTAssertEqual(AgentLiveProgressHelper.formatElapsedClock(seconds: 65), "01:05")
+        XCTAssertEqual(AgentLiveProgressHelper.formatElapsedClock(seconds: 3665), "1:01:05")
+        XCTAssertEqual(AgentLiveProgressHelper.localizeStatus("Preparing workspace checkpoint…"), CoreL10n.t("正在准备工作区检查点…"))
+        XCTAssertEqual(AgentLiveProgressHelper.localizeStatus("Waiting for model response…"), CoreL10n.t("正在等待模型响应…"))
+        XCTAssertEqual(AgentLiveProgressHelper.localizeStatus("Starting Claude Code…"), CoreL10n.f("正在启动 %@…", "Claude Code"))
+    }
+
+    func testAgentCr2PublicStatusFreshCatalogGateStickyScrollAndDecidedApprovalClassification() {
+        // 1) Public AgentBackgroundReattach task status helpers
+        XCTAssertTrue(AgentBackgroundReattach.isActiveTaskStatus("running"))
+        XCTAssertTrue(AgentBackgroundReattach.isActiveTaskStatus("awaiting_approval"))
+        XCTAssertTrue(AgentBackgroundReattach.isActiveTaskStatus("awaiting_input"))
+        XCTAssertFalse(AgentBackgroundReattach.isActiveTaskStatus("done"))
+        XCTAssertTrue(AgentBackgroundReattach.isTerminalTaskStatus("done"))
+        XCTAssertTrue(AgentBackgroundReattach.isTerminalTaskStatus("cancelled"))
+        XCTAssertTrue(AgentBackgroundReattach.isTerminalTaskStatus("error"))
+        XCTAssertFalse(AgentBackgroundReattach.isTerminalTaskStatus("running"))
+        XCTAssertFalse(AgentBackgroundReattach.isTerminalTaskStatus(""))
+
+        // 2) awaitingFreshCatalog prevents premature agentAutoReconnectAttempt reset while keeping catalogLoaded=true
+        let claude = AgentDescriptor(id: "claude", name: "Claude Code", available: true, supportsStream: true, supportsPty: true)
+        let loaded = AgentSessionState(
+            catalogLoaded: true,
+            agents: [claude],
+            allowedRoots: ["/repo"],
+            selectedAgentId: "claude",
+            selectedCwd: "/repo",
+            conversationId: "conv-1"
+        )
+        XCTAssertTrue(AgentAutoReconnectPolicy.shouldResetReconnectAttempt(phaseConnected: true, agentState: loaded))
+        let paused = AgentStreamReducer.pauseForTransportDisconnect(state: loaded)
+        XCTAssertTrue(paused.catalogLoaded)
+        XCTAssertTrue(paused.awaitingFreshCatalog)
+        XCTAssertFalse(AgentAutoReconnectPolicy.shouldResetReconnectAttempt(phaseConnected: true, agentState: paused))
+        let prepped = AgentStreamReducer.prepareForReconnect(state: paused)
+        XCTAssertTrue(prepped.catalogLoaded)
+        XCTAssertTrue(prepped.awaitingFreshCatalog)
+        XCTAssertFalse(AgentAutoReconnectPolicy.shouldResetReconnectAttempt(phaseConnected: true, agentState: prepped))
+        let freshCat = AgentCatalog(agents: [claude], allowedRoots: ["/repo"], defaultAgentId: "claude", defaultCwd: "/repo")
+        let afterCat = AgentStreamReducer.reduce(state: prepped, message: AgentMessage(type: AgentMessage.typeCatalog, catalog: freshCat))
+        XCTAssertTrue(afterCat.catalogLoaded)
+        XCTAssertFalse(afterCat.awaitingFreshCatalog)
+        XCTAssertTrue(AgentAutoReconnectPolicy.shouldResetReconnectAttempt(phaseConnected: true, agentState: afterCat))
+
+        // 3) Sticky-scroll state machine: horizontal dominance ignored, tool collapse never snaps back, downward drag re-engages
+        var scroll = AgentStickyScrollState()
+        scroll.handleDrag(translationWidth: 48, translationHeight: 14, now: 10.0)
+        XCTAssertTrue(scroll.autoFollowBottom, "Horizontal scroll over code block must not pause auto-follow")
+        scroll.handleDrag(translationWidth: 0, translationHeight: 8, now: 10.5)
+        XCTAssertTrue(scroll.autoFollowBottom, "Small vertical jitter <= 10pt must not pause auto-follow")
+        scroll.handleDrag(translationWidth: 4, translationHeight: 18, now: 11.0)
+        XCTAssertFalse(scroll.autoFollowBottom, "Vertical-dominant scroll up pauses auto-follow")
+        scroll.handleBottomVisibilityChanged(visible: false, now: 11.1)
+        // Tool card collapses and bottom sentinel appears without a user downward drag
+        scroll.handleBottomVisibilityChanged(visible: true, now: 12.0)
+        XCTAssertFalse(scroll.autoFollowBottom, "Tool-card collapse must not snap back to auto-follow")
+        scroll.handleBottomVisibilityChanged(visible: false, now: 12.5)
+        // Stale downward drag (> 1.8s earlier) must not allow a later tool collapse to snap back
+        scroll.handleDrag(translationWidth: 2, translationHeight: -20, now: 13.0)
+        scroll.handleBottomVisibilityChanged(visible: true, now: 15.5)
+        XCTAssertFalse(scroll.autoFollowBottom, "Expired downward drag window must not re-engage on later appearance")
+        scroll.handleBottomVisibilityChanged(visible: false, now: 15.6)
+        // Active downward drag + bottom sentinel appearance within momentum window cleanly re-engages
+        scroll.handleDrag(translationWidth: 2, translationHeight: -24, now: 16.0)
+        scroll.handleBottomVisibilityChanged(visible: true, now: 16.5)
+        XCTAssertTrue(scroll.autoFollowBottom, "Manually scrolling back to bottom re-engages auto-follow")
+        // Already-visible bottom sentinel + downward drag after slight upward scroll re-engages immediately
+        scroll.handleDrag(translationWidth: 0, translationHeight: 16, now: 17.0)
+        XCTAssertFalse(scroll.autoFollowBottom)
+        scroll.handleDrag(translationWidth: 0, translationHeight: -16, now: 17.2)
+        XCTAssertTrue(scroll.autoFollowBottom)
+        // Conversation switch resets cleanly
+        scroll.handleDrag(translationWidth: 0, translationHeight: 20, now: 18.0)
+        XCTAssertFalse(scroll.autoFollowBottom)
+        scroll.resetToBottom()
+        XCTAssertTrue(scroll.autoFollowBottom)
+        XCTAssertFalse(scroll.userDraggedTowardBottom)
+
+        // 4) backgroundNeedsYouBanner: decided approval + pending question classifies as awaiting_input, ranked below genuine awaiting_approval
+        let decidedApproval = AgentApprovalRequest(id: "ap-old", title: "Old bash", decision: "approve")
+        let pendingQuestion = AgentQuestionRequest(id: "q-new", title: "Pick env", status: "")
+        let pendingApproval = AgentApprovalRequest(id: "ap-live", title: "Deploy prod", decision: "")
+        let taskDecidedApPlusQuestion = AgentTaskSummary(
+            taskId: "t-q",
+            runId: "t-q",
+            agentId: "claude",
+            cwd: "/repo",
+            conversationId: "conv-q",
+            title: "Question task",
+            status: AgentCockpitPolicy.taskStatusRunning,
+            updatedAt: 500,
+            pendingApproval: decidedApproval,
+            pendingQuestion: pendingQuestion
+        )
+        let stOnlyQuestion = AgentSessionState(
+            catalogLoaded: true,
+            agents: [claude],
+            selectedAgentId: "claude",
+            selectedCwd: "/repo",
+            conversationId: "conv-fg",
+            supportsTasks: true,
+            tasks: [taskDecidedApPlusQuestion]
+        )
+        let qBanner = AgentBackgroundStatusHelper.backgroundNeedsYouBanner(in: stOnlyQuestion)
+        XCTAssertEqual(qBanner?.conversationId, "conv-q")
+        XCTAssertEqual(qBanner?.status, AgentCockpitPolicy.taskStatusAwaitingInput)
+        XCTAssertEqual(qBanner?.isAwaitingApproval, false)
+
+        let taskTrueApproval = AgentTaskSummary(
+            taskId: "t-ap",
+            runId: "t-ap",
+            agentId: "claude",
+            cwd: "/repo",
+            conversationId: "conv-ap",
+            title: "Approval task",
+            status: AgentCockpitPolicy.taskStatusRunning,
+            updatedAt: 100,
+            pendingApproval: pendingApproval
+        )
+        let stBoth = AgentSessionState(
+            catalogLoaded: true,
+            agents: [claude],
+            selectedAgentId: "claude",
+            selectedCwd: "/repo",
+            conversationId: "conv-fg",
+            supportsTasks: true,
+            tasks: [taskDecidedApPlusQuestion, taskTrueApproval]
+        )
+        let prioritized = AgentBackgroundStatusHelper.backgroundNeedsYouBanner(in: stBoth)
+        XCTAssertEqual(prioritized?.conversationId, "conv-ap")
+        XCTAssertEqual(prioritized?.status, AgentCockpitPolicy.taskStatusAwaitingApproval)
+        XCTAssertEqual(prioritized?.isAwaitingApproval, true)
     }
 
 }

@@ -3,7 +3,6 @@ package agentcli
 import (
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -72,38 +71,7 @@ func parseAntigravityAnnotationPBTXT(data []byte) agyAnnotationMeta {
 }
 
 func sanitizeAnnotationTitle(raw string) string {
-	if raw == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(raw))
-	for i := 0; i < len(raw); {
-		// Strip CSI ANSI escape sequences (\x1b[...<final byte>).
-		if raw[i] == 0x1b && i+1 < len(raw) && raw[i+1] == '[' {
-			i += 2
-			for i < len(raw) && (raw[i] < 0x40 || raw[i] > 0x7e) {
-				i++
-			}
-			if i < len(raw) {
-				i++
-			}
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(raw[i:])
-		i += size
-		if r == utf8.RuneError && size == 1 {
-			continue
-		}
-		if unicode.IsSpace(r) {
-			b.WriteRune(' ')
-			continue
-		}
-		if unicode.IsControl(r) || isBidiControlRune(r) {
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return sanitizeHistoryTitle(b.String())
+	return SanitizeConversationTitle(raw, "")
 }
 
 func isBidiControlRune(r rune) bool {

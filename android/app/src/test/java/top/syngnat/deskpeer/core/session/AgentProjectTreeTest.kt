@@ -207,4 +207,72 @@ class AgentProjectTreeTest {
         )
         assertEquals("deskpeer", currentAgentTopBarSubtitle(workspaceWithChatTitle))
     }
+
+    @Test
+    fun filtersBareDriveRootsUnlessSelectedSortsActiveWorkspacesTopAndSanitizesTitles() {
+        val state = AgentSessionState(
+            selectedAgentId = "codex",
+            selectedCwd = "D:\\",
+            canManageRoots = true,
+            allowedRoots = listOf("C:\\", "D:\\", "/", "/work/idle-older", "/work/active-task"),
+            discoveredWorkspaces = listOf(
+                AgentDiscoveredWorkspace(path = "C:\\", agentIds = listOf("codex"), allowed = true, sessionCount = 0),
+                AgentDiscoveredWorkspace(path = "D:\\", agentIds = listOf("codex"), allowed = true, sessionCount = 0),
+                AgentDiscoveredWorkspace(path = "/", agentIds = listOf("codex"), allowed = true, sessionCount = 0),
+                AgentDiscoveredWorkspace(path = "/work/idle-recent", agentIds = listOf("codex"), allowed = true, sessionCount = 2, lastUsedAt = 500),
+                AgentDiscoveredWorkspace(path = "/work/active-task", agentIds = listOf("codex"), allowed = true, sessionCount = 1, lastUsedAt = 100),
+                AgentDiscoveredWorkspace(path = "/work/empty-dir", agentIds = listOf("codex"), allowed = true, sessionCount = 0),
+            ),
+            tasks = listOf(
+                top.syngnat.deskpeer.core.model.AgentTaskSummary(
+                    taskId = "t-live",
+                    agentId = "codex",
+                    cwd = "/work/active-task",
+                    status = top.syngnat.deskpeer.core.model.Wire.AGENT_TASK_STATUS_RUNNING,
+                ),
+            ),
+        )
+
+        // Selected bare drive D:\ stays visible while unselected 0-session C:\ and / are filtered out;
+        // current workspace is first, followed by active-task workspace, then recent non-empty workspace!
+        val groups = buildAgentProjectTree(state, hideEmptyWorkspaces = false)
+        assertEquals(listOf("D:\\", "active-task", "idle-recent", "empty-dir"), groups.map { it.name })
+        assertFalse(groups.any { it.path == "C:\\" || it.path == "/" })
+
+        val visibleDiscovered = filterVisibleDiscoveredWorkspaces(state)
+        assertFalse(visibleDiscovered.any { it.path == "C:\\" || it.path == "/" })
+        assertTrue(visibleDiscovered.any { it.path == "D:\\" })
+
+        assertTrue(shouldEffectiveHideEmptyWorkspaces(state, hideEmptyRequested = true, query = ""))
+        val brandNewHost = AgentSessionState(
+            selectedAgentId = "codex",
+            allowedRoots = listOf("/work/new-repo"),
+        )
+        assertFalse(shouldEffectiveHideEmptyWorkspaces(brandNewHost, hideEmptyRequested = true, query = ""))
+
+        // Conversation title sanitization: strip <USER_REQUEST> / XML metadata, reject "Agent task" & raw UUIDs
+        assertEquals(
+            "Fix reconnect bug",
+            sanitizeAgentConversationTitle(
+                "<system-reminder>internal</system-reminder><USER_REQUEST>\n  Fix   reconnect bug \n</USER_REQUEST>",
+                fallback = "Untitled",
+            ),
+        )
+        assertEquals(
+            "Refactor timeline",
+            sanitizeAgentConversationTitle("<context>Refactor timeline</context>", fallback = "Untitled"),
+        )
+        assertEquals(
+            "Untitled",
+            sanitizeAgentConversationTitle("Agent task", fallback = "Untitled"),
+        )
+        assertEquals(
+            "Untitled",
+            sanitizeAgentConversationTitle("3d61a9d3-d8a4-4580-9ff8-9e3f85e71c75", fallback = "Untitled"),
+        )
+        assertEquals(
+            "Untitled",
+            sanitizeAgentConversationTitle("conv_9f8a7b6c5d4e3f2a1b0c", fallback = "Untitled"),
+        )
+    }
 }

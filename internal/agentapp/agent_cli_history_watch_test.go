@@ -247,17 +247,33 @@ func TestAgentHistoryWatchSeqRacePolicyRevocationAndExternalGuest(t *testing.T) 
 	}
 	sess.stopAgentHistoryWatch()
 
-	// Active DeskPeer run must prevent history watcher from starting.
-	seqRun := sess.bumpAgentHistoryWatchSeq()
-	sess.agentRunInFlight.Store(true)
-	sess.startAgentHistoryWatch(seqRun, agentcli.KindCodex, agentcli.KindCodex, proj, convA, 40, agentcli.TranscriptResult{InProgress: true}, "fpA")
+	// Active DeskPeer run on convA must prevent history watcher for convA from starting,
+	// while still allowing an external history watcher on convB!
+	seqRunA := sess.bumpAgentHistoryWatchSeq()
+	_, relRunA, okRunA := sess.acquireAgentRunSlot("run-watch-block-a", "run-watch-block-a", agentcli.KindCodex, convA)
+	if !okRunA {
+		t.Fatal("failed to acquire active run slot for convA")
+	}
+	sess.startAgentHistoryWatch(seqRunA, agentcli.KindCodex, agentcli.KindCodex, proj, convA, 40, agentcli.TranscriptResult{InProgress: true}, "fpA")
 	sess.agentMu.Lock()
 	if sess.agentHistoryWatch != nil {
 		sess.agentMu.Unlock()
-		t.Fatalf("expected watcher blocked while agentRunInFlight=true")
+		relRunA()
+		t.Fatalf("expected watcher for convA blocked while convA has an active DeskPeer run")
 	}
 	sess.agentMu.Unlock()
-	sess.agentRunInFlight.Store(false)
+
+	seqRunB := sess.bumpAgentHistoryWatchSeq()
+	sess.startAgentHistoryWatch(seqRunB, agentcli.KindCodex, agentcli.KindCodex, proj, convB, 40, agentcli.TranscriptResult{InProgress: true}, "fpB")
+	sess.agentMu.Lock()
+	watchOnB := sess.agentHistoryWatch
+	sess.agentMu.Unlock()
+	if watchOnB == nil || watchOnB.convID != convB {
+		relRunA()
+		t.Fatalf("expected external watcher for convB to run while convA is active, got %+v", watchOnB)
+	}
+	sess.stopAgentHistoryWatch()
+	relRunA()
 
 	// 2. Mid-watch policy revocation (disabling codex agent) must terminate watcher cleanly with zero pushes.
 	sendAgentWire(t, dc, protocol.AgentMessage{

@@ -5,6 +5,85 @@ import UIKit
 import UniformTypeIdentifiers
 
 extension N4AgentSessionView {
+    @ViewBuilder
+    func topBannersStack(warning: String?) -> some View {
+        VStack(spacing: 0) {
+            if let needsYou = AgentBackgroundStatusHelper.backgroundNeedsYouBanner(in: agentState) {
+                backgroundNeedsYouBannerRow(needsYou)
+            }
+            if let banner = resolvedBanner(warning: warning) {
+                bannerView(text: banner.text, isError: banner.isError)
+            }
+            if let notice = agentState.cockpitNotice, !notice.isEmpty {
+                cockpitNoticeBanner(text: notice)
+            }
+            if agentState.catalogLoaded && agentState.allowedRoots.isEmpty {
+                emptyWorkspaceBanner
+            }
+            if let status = agentState.statusBanner, !status.isEmpty {
+                statusBannerRow(text: status)
+            }
+        }
+    }
+
+    func backgroundNeedsYouBannerRow(_ item: AgentNeedsYouBannerItem) -> some View {
+        let baseText = item.isAwaitingApproval
+            ? L10n.f("后台对话“%@”等待审批", item.title)
+            : L10n.f("后台对话“%@”等待回复", item.title)
+        let display = item.totalCount > 1 ? "\(baseText) (+\(item.totalCount - 1))" : baseText
+        return HStack(spacing: N4TokensGen.spaceS2) {
+            Image(systemName: "bell.badge.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(n4.stageWarning)
+            Text(display)
+                .font(.system(size: N4TokensGen.textXs, weight: .semibold))
+                .foregroundStyle(n4.stageText)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button {
+                switchToBackgroundNeedsYou(item)
+            } label: {
+                Text(L10n.t("切换处理"))
+                    .font(.system(size: N4TokensGen.textXs, weight: .bold))
+                    .foregroundStyle(n4.stageWarning)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(n4.stageWarning.opacity(0.16), in: Capsule())
+                    .overlay(Capsule().strokeBorder(n4.stageWarning.opacity(0.55), lineWidth: 1))
+                    .fixedSize()
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, N4TokensGen.spaceS3)
+        .padding(.vertical, N4TokensGen.spaceS2)
+        .background(n4.stageRaised)
+        .overlay(alignment: .bottom) { Rectangle().fill(n4.stageBorder).frame(height: 1) }
+    }
+
+    private func switchToBackgroundNeedsYou(_ item: AgentNeedsYouBannerItem) {
+        showWorkspaceHub = false
+        stickyScroll.resetToBottom()
+        if !item.conversationId.isEmpty {
+            agentStore.openHistory(
+                AgentHistoryItem(
+                    agentId: item.agentId,
+                    cwd: item.cwd,
+                    conversationId: item.conversationId,
+                    title: item.title,
+                    updatedAt: item.updatedAt
+                )
+            )
+        } else {
+            if !item.agentId.isEmpty && item.agentId != agentState.selectedAgentId {
+                agentStore.selectAgent(item.agentId)
+            }
+            if !item.cwd.isEmpty && !AgentPathHelper.pathsEqual(item.cwd, agentState.selectedCwd) {
+                agentStore.selectWorkspace(item.cwd)
+            }
+            agentStore.subscribeToTask(item.taskId, sinceSeq: 0)
+        }
+    }
+
     func bannerView(text: String, isError: Bool) -> some View {
         HStack(spacing: N4TokensGen.spaceS2) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "exclamationmark.circle")
@@ -111,7 +190,7 @@ extension N4AgentSessionView {
             showDiffSheet = true
         case .test:
             _ = agentStore.sendPrompt(L10n.t("请运行当前工作区的测试套件并汇报结果。"))
-            autoFollowBottom = true
+            stickyScroll.resetToBottom()
         case .undo:
             if let lastCp = agentState.messages.last(where: { !$0.checkpointId.isEmpty })?.checkpointId {
                 agentStore.rollbackCheckpoint(lastCp)
@@ -127,6 +206,9 @@ extension N4AgentSessionView {
             showCrossReviewSheet = true
         case .handoff:
             showHandoffSheet = true
+        case .crew:
+            agentStore.setCrewModeEnabled(true)
+            agentStore.setCrewSheetOpen(true)
         }
     }
 
@@ -199,6 +281,12 @@ extension N4AgentSessionView {
             N4AgentArenaSheet(agentStore: agentStore)
         case .context:
             N4AgentContextSheet(agentStore: agentStore)
+        case .crew:
+            N4AgentCrewSheet(agentStore: agentStore) { cwd in
+                upgradeSheet = nil
+                agentStore.requestGitDiff(cwdOverride: cwd)
+                showDiffSheet = true
+            }
         }
     }
 

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.Terminal
@@ -182,6 +183,11 @@ internal fun N4AgentTopBar(
                     onClick = { moreOpen = false; onOpenUpgradeSheet("arena") },
                 )
                 DropdownMenuItem(
+                    text = { Text(stringResource(R.string.agent_crew_menu), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
+                    leadingIcon = { Icon(Icons.Outlined.Workspaces, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
+                    onClick = { moreOpen = false; onOpenUpgradeSheet("crew") },
+                )
+                DropdownMenuItem(
                     text = { Text(stringResource(R.string.agent_context_menu), color = n4.stageText, fontSize = N4TokensGen.TextSm) },
                     leadingIcon = { Icon(Icons.Outlined.Info, null, tint = n4.stageAccent, modifier = Modifier.size(18.dp)) },
                     onClick = { moreOpen = false; onOpenUpgradeSheet("context") },
@@ -299,6 +305,7 @@ internal fun N4AgentBannerRow(
 
 @Composable
 internal fun N4AgentSessionBanners(
+    reconnectingStatus: String? = null,
     warning: String?,
     agentState: AgentSessionState,
     onClearWarning: () -> Unit,
@@ -306,6 +313,17 @@ internal fun N4AgentSessionBanners(
     onClearAgentError: () -> Unit,
 ) {
     val n4 = LocalN4Palette.current
+    reconnectingStatus?.takeIf { it.isNotBlank() }?.let { reconnText ->
+        N4AgentBannerRow(
+            text = reconnText,
+            icon = Icons.Outlined.Refresh,
+            tint = n4.stageAccent,
+            bg = n4.stageAccent.copy(alpha = 0.16f),
+            dismissible = false,
+            onClick = {},
+        )
+        HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+    }
     warning?.takeIf { it.isNotBlank() }?.let { warnText ->
         N4AgentBannerRow(
             text = warnText,

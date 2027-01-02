@@ -203,6 +203,13 @@ var validAgentMessageTypes = map[string]struct{}{
 	AgentMsgWorkspaceContextResult: {},
 	AgentMsgSessionMetaUpdate:      {},
 	AgentMsgSessionMetaResult:      {},
+	AgentMsgCrewStart:              {},
+	AgentMsgCrewAction:             {},
+	AgentMsgCrewSend:               {},
+	AgentMsgCrewGateResolve:        {},
+	AgentMsgCrewSnapshot:           {},
+	AgentMsgCrewList:               {},
+	AgentMsgCrewListResult:         {},
 	AgentMsgError:                  {},
 }
 
@@ -307,6 +314,8 @@ type AgentCatalog struct {
 	SupportsSnapshot      bool                       `json:"supports_snapshot,omitempty"`
 	SupportsTasks         bool                       `json:"supports_tasks,omitempty"`
 	ActiveTasks           []AgentTaskSummary         `json:"active_tasks,omitempty"`
+	SupportsCrew          bool                       `json:"supports_crew,omitempty"`
+	ActiveCrews           []AgentCrewRunSummary      `json:"active_crews,omitempty"`
 }
 
 // AgentDirEntry represents one immediate subdirectory inside an allowed root.
@@ -355,10 +364,20 @@ type AgentHistoryItem struct {
 // AgentHistoryToolItem summarizes one tool invocation restored from
 // a host-local Agent CLI conversation transcript.
 type AgentHistoryToolItem struct {
+	ID      string `json:"id,omitempty"`
 	Name    string `json:"name"`
 	Summary string `json:"summary,omitempty"`
 	Output  string `json:"output,omitempty"`
 	Status  string `json:"status,omitempty"` // "running", "success", or "error"
+}
+
+// AgentHistoryBlock preserves one chronological segment ("thinking", "text",
+// or "tool") inside a restored assistant turn so multi-step replies render in
+// exact execution order after history reload.
+type AgentHistoryBlock struct {
+	Kind   string `json:"kind"` // "thinking", "text", or "tool"
+	Text   string `json:"text,omitempty"`
+	ToolID string `json:"tool_id,omitempty"`
 }
 
 // AgentHistoryMessage represents one restored user or assistant message turn
@@ -370,6 +389,7 @@ type AgentHistoryMessage struct {
 	Model      string                 `json:"model,omitempty"`
 	Timestamp  int64                  `json:"timestamp,omitempty"`
 	Tools      []AgentHistoryToolItem `json:"tools,omitempty"`
+	Blocks     []AgentHistoryBlock    `json:"blocks,omitempty"`
 	TotalTools int                    `json:"total_tools,omitempty"`
 	InProgress bool                   `json:"in_progress,omitempty"`
 }
@@ -504,6 +524,15 @@ type AgentMessage struct {
 	Pinned           *bool                  `json:"pinned,omitempty"`
 	Deleted          *bool                  `json:"deleted,omitempty"`
 	Title            string                 `json:"title,omitempty"`
+	CrewID           string                 `json:"crew_id,omitempty"`
+	DispatchID       string                 `json:"dispatch_id,omitempty"`
+	GateID           string                 `json:"gate_id,omitempty"`
+	CrewAction       string                 `json:"crew_action,omitempty"`
+	AllowedAgents    []string               `json:"allowed_agents,omitempty"`
+	MaxParallel      int                    `json:"max_parallel,omitempty"`
+	Interrupt        bool                   `json:"interrupt,omitempty"`
+	Crew             *AgentCrewRunSummary   `json:"crew,omitempty"`
+	Crews            []AgentCrewRunSummary  `json:"crews,omitempty"`
 	Error            string                 `json:"error,omitempty"`
 	ErrorCode        string                 `json:"error_code,omitempty"`
 }
@@ -606,6 +635,9 @@ func ValidateAgentMessage(msg AgentMessage) error {
 		if aid == "" || len(aid) > 256 {
 			return errors.New("agent attachment_id is invalid")
 		}
+	}
+	if err := validateAgentCrewFields(msg); err != nil {
+		return err
 	}
 
 	switch msg.Type {

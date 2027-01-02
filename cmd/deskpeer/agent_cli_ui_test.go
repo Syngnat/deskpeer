@@ -719,25 +719,21 @@ func TestAgentStaleRunEventsDiscardedAcrossSwitchesAndNewChat(t *testing.T) {
 	}
 	run1 := sent[len(sent)-1].RunID
 
-	// Click New Chat mid-run -> cancels & discards run1
+	// Click New Chat mid-run -> detaches run1 locally WITHOUT sending AgentMsgCancel
 	cs.startNewAgentChat()
 	drain()
 	st = cs.agentSnapshot()
 	if st.Running || len(st.Messages) != 0 || st.ConversationID != "" {
 		t.Fatalf("expected clean state after New Chat; running=%v msgs=%d conv=%q", st.Running, len(st.Messages), st.ConversationID)
 	}
-	foundCancel := false
 	for _, m := range sent {
-		if m.Type == protocol.AgentMsgCancel && m.RunID == run1 {
-			foundCancel = true
-			break
+		if m.Type == protocol.AgentMsgCancel {
+			t.Fatalf("New Chat mid-run must detach locally without sending AgentMsgCancel, got %+v", m)
 		}
 	}
-	if !foundCancel {
-		t.Fatalf("expected AgentMsgCancel for %q on New Chat", run1)
-	}
 
-	// Late in-flight events for discarded run1 MUST be dropped completely
+	// Late in-flight events for detached run1 MUST NOT leak into New Chat view
+	// (while session_init's conversation_id is still recorded in RecentSessions for Sidebar/History).
 	for _, raw := range []protocol.AgentMessage{
 		{Type: protocol.AgentMsgEvent, RunID: run1, Event: &protocol.AgentStreamEvent{Kind: protocol.AgentEventSessionInit, ConversationID: "conv-stale"}},
 		{Type: protocol.AgentMsgEvent, RunID: run1, Event: &protocol.AgentStreamEvent{Kind: protocol.AgentEventTextDelta, Text: "ghost response"}},
@@ -752,8 +748,18 @@ func TestAgentStaleRunEventsDiscardedAcrossSwitchesAndNewChat(t *testing.T) {
 	if len(st.Messages) != 0 || st.ConversationID != "" || st.Running || st.ErrorText != "" {
 		t.Fatalf("stale events corrupted new chat: msgs=%d conv=%q running=%v err=%q", len(st.Messages), st.ConversationID, st.Running, st.ErrorText)
 	}
+	sawDetachedSessionInHistory := false
+	for _, h := range st.RecentSessions {
+		if h.ConversationID == "conv-stale" && h.AgentID == "agy" {
+			sawDetachedSessionInHistory = true
+			break
+		}
+	}
+	if !sawDetachedSessionInHistory {
+		t.Fatalf("expected detached brand-new chat conv-stale recorded in RecentSessions, got %+v", st.RecentSessions)
+	}
 
-	// Start run 2, switch agent mid-run -> cancels & discards run 2
+	// Start run 2, switch agent mid-run -> detaches run 2 locally without cancelling
 	cs.setAgentDraft("Inspect tests")
 	cs.sendAgentPrompt()
 	run2 := sent[len(sent)-1].RunID
@@ -770,7 +776,7 @@ func TestAgentStaleRunEventsDiscardedAcrossSwitchesAndNewChat(t *testing.T) {
 		t.Fatalf("selectAgent mid-run leaked stale state: %+v", got)
 	}
 
-	// Start run 3, switch workspace mid-run -> cancels & discards run 3
+	// Start run 3, switch workspace mid-run -> detaches run 3 locally without cancelling
 	cs.setAgentDraft("List files")
 	cs.sendAgentPrompt()
 	run3 := sent[len(sent)-1].RunID
@@ -787,7 +793,7 @@ func TestAgentStaleRunEventsDiscardedAcrossSwitchesAndNewChat(t *testing.T) {
 		t.Fatalf("selectAgentCwd mid-run leaked stale state: %+v", got)
 	}
 
-	// Start run 4, select history mid-run -> cancels & discards run 4
+	// Start run 4, select history mid-run -> detaches run 4 locally without cancelling
 	cs.setAgentDraft("Another run")
 	cs.sendAgentPrompt()
 	run4 := sent[len(sent)-1].RunID
@@ -802,6 +808,17 @@ func TestAgentStaleRunEventsDiscardedAcrossSwitchesAndNewChat(t *testing.T) {
 	drain()
 	if got := cs.agentSnapshot(); got.Running || got.ConversationID != "conv-hist" || len(got.Messages) != 0 {
 		t.Fatalf("selectAgentHistory mid-run leaked stale state: running=%v conv=%q msgs=%d", got.Running, got.ConversationID, len(got.Messages))
+	}
+
+	// Start run 5, New Chat in Workspace mid-run -> detaches run 5 locally without cancelling
+	cs.setAgentDraft("Workspace new chat run")
+	cs.sendAgentPrompt()
+	cs.startNewAgentChatInWorkspace("/workspace/repo")
+	drain()
+	for _, m := range sent {
+		if m.Type == protocol.AgentMsgCancel {
+			t.Fatalf("navigation switches must never send AgentMsgCancel, found %+v", m)
+		}
 	}
 }
 

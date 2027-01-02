@@ -142,7 +142,7 @@ func RecordHistory(path string, item protocol.AgentHistoryItem) ([]protocol.Agen
 	item.AgentID = strings.ToLower(strings.TrimSpace(item.AgentID))
 	item.ConversationID = strings.TrimSpace(item.ConversationID)
 	item.Cwd = strings.TrimSpace(item.Cwd)
-	item.Title = sanitizeHistoryTitle(item.Title)
+	item.Title = SanitizeConversationTitle(item.Title, item.ConversationID)
 	if strings.TrimSpace(item.Source) == "" {
 		item.Source = HistorySourceDeskPeer
 	}
@@ -166,8 +166,9 @@ func RecordHistory(path string, item protocol.AgentHistoryItem) ([]protocol.Agen
 		var existingTitle string
 		var existingArchived bool
 		for _, prev := range items {
+			prev.Title = SanitizeConversationTitle(prev.Title, prev.ConversationID)
 			if strings.EqualFold(prev.AgentID, item.AgentID) && prev.ConversationID == item.ConversationID {
-				if existingTitle == "" {
+				if existingTitle == "" && prev.Title != "" {
 					existingTitle = prev.Title
 				}
 				if prev.Archived {
@@ -379,7 +380,7 @@ func listHistoryWithNativeFilteredForHome(
 					continue
 				}
 				item.Cwd = realCwd
-				item.Title = sanitizeHistoryTitle(item.Title)
+				item.Title = SanitizeConversationTitle(item.Title, item.ConversationID)
 				item.Source = HistorySourceDeskPeer
 				item.Origin = normalizeHistoryOrigin(item.Origin, HistoryOriginDeskPeer)
 				k := item.AgentID + "\x00" + item.ConversationID
@@ -407,8 +408,8 @@ func listHistoryWithNativeFilteredForHome(
 			if item.UpdatedAt > prev.UpdatedAt {
 				prev.UpdatedAt = item.UpdatedAt
 			}
-			if item.Title != "" && !strings.EqualFold(item.Title, "(untitled)") {
-				prev.Title = item.Title
+			if cleanNative := SanitizeConversationTitle(item.Title, item.ConversationID); cleanNative != "" {
+				prev.Title = cleanNative
 			}
 			if item.Origin == HistoryOriginCLI || item.Origin == HistoryOriginClient {
 				prev.Origin = item.Origin
@@ -437,8 +438,8 @@ func listHistoryWithNativeFilteredForHome(
 					item := merged[k]
 					if ann := readAntigravityAnnotation(home, item.ConversationID); ann.found {
 						item.Archived = ann.archived
-						if ann.title != "" {
-							item.Title = ann.title
+						if cleanAnn := SanitizeConversationTitle(ann.title, item.ConversationID); cleanAnn != "" {
+							item.Title = cleanAnn
 						}
 						merged[k] = item
 					}

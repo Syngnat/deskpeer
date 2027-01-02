@@ -504,6 +504,8 @@ func (s *liveSession) stopAgentCLI() {
 	if s == nil {
 		return
 	}
+	canParkPTY := s.isOwnerSession() && s.agent != nil && s.agent.backgroundContext().Err() == nil
+
 	s.agentMu.Lock()
 	s.agentClosed = true
 	s.agentTransientRoots = nil
@@ -514,6 +516,7 @@ func (s *liveSession) stopAgentCLI() {
 	s.agentPtyReqID = ""
 	s.agentPtyAgentID = ""
 	s.agentPtyCwd = ""
+	s.agentPtyConvID = ""
 	s.agentRunGen++
 	var pendingCancels []context.CancelFunc
 	for _, fn := range s.agentPendingRuns {
@@ -522,6 +525,18 @@ func (s *liveSession) stopAgentCLI() {
 		}
 	}
 	clear(s.agentPendingRuns)
+
+	var ptyToPark *agentManagedPTY
+	var ptyToClose *agentManagedPTY
+	if s.agentPtyManaged != nil {
+		if canParkPTY && !s.agentPtyRevoked && s.agentPtyWriter != nil && s.agentPtyManaged.runner != nil {
+			ptyToPark = s.agentPtyManaged
+			s.agentPtyWriter = nil
+		} else {
+			ptyToClose = s.agentPtyManaged
+		}
+		s.agentPtyManaged = nil
+	}
 	runner := s.agentRunner
 	s.agentRunner = nil
 	var warmToClose *agentcli.Runner
@@ -530,11 +545,24 @@ func (s *liveSession) stopAgentCLI() {
 	}
 	s.agentWarmRunner = nil
 	s.agentWarmRunnerBusy = false
+	s.agentWarmRunnerRunID = ""
+	clear(s.agentActiveRuns)
 	writer := s.agentPtyWriter
 	s.agentPtyWriter = nil
 	s.agentMu.Unlock()
+
 	for _, fn := range pendingCancels {
 		fn()
+	}
+	if ptyToPark != nil {
+		if s.agent.isParkedPTYAllowedByDiskPolicy(ptyToPark.agentID, ptyToPark.cwd) && ptyToPark.isAlive() {
+			s.agent.parkDetachedOwnerPTY(ptyToPark)
+		} else {
+			ptyToPark.detachAndClose()
+		}
+	}
+	if ptyToClose != nil {
+		ptyToClose.detachAndClose()
 	}
 	if writer != nil {
 		writer.close()
@@ -572,6 +600,7 @@ func (s *liveSession) stopActiveAgentWorkload() {
 	s.agentPtyReqID = ""
 	s.agentPtyAgentID = ""
 	s.agentPtyCwd = ""
+	s.agentPtyConvID = ""
 	s.agentRunGen++
 	var pendingCancels []context.CancelFunc
 	for _, fn := range s.agentPendingRuns {
@@ -579,10 +608,13 @@ func (s *liveSession) stopActiveAgentWorkload() {
 			pendingCancels = append(pendingCancels, fn)
 		}
 	}
+	managed := s.agentPtyManaged
+	s.agentPtyManaged = nil
 	runner := s.agentRunner
 	warmRunner := s.agentWarmRunner
 	s.agentWarmRunner = nil
 	s.agentWarmRunnerBusy = false
+	s.agentWarmRunnerRunID = ""
 	writer := s.agentPtyWriter
 	s.agentPtyWriter = nil
 	s.agentHistoryWatchSeq++
@@ -595,7 +627,9 @@ func (s *liveSession) stopActiveAgentWorkload() {
 	for _, fn := range pendingCancels {
 		fn()
 	}
-	if writer != nil {
+	if managed != nil {
+		managed.detachAndClose()
+	} else if writer != nil {
 		writer.close()
 	}
 	if runner != nil {
@@ -606,12 +640,26 @@ func (s *liveSession) stopActiveAgentWorkload() {
 		_ = warmRunner.Close()
 	}
 	if s.agent != nil {
+		if s.isOwnerSession() {
+			s.agent.purgeAllParkedPTYs()
+		} else if pol, pErr := s.agent.loadAgentCLIPolicy(); pErr != nil || !pol.Enabled {
+			s.agent.purgeAllParkedPTYs()
+		}
 		mgr := s.agent.ensureAgentTaskManager()
 		nonOwner := !s.isOwnerSession()
+		var crewMgr *agentCrewManager
+		if !nonOwner {
+			crewMgr = s.agent.ensureAgentCrewManager()
+		}
 		for _, sum := range mgr.ListForSession(s.id, nonOwner) {
 			if isAgentTaskActiveStatus(sum.Status) {
-				_, _ = mgr.CancelTask(sum.TaskID, s.id, nonOwner)
+				if cSum, err := mgr.CancelTask(sum.TaskID, s.id, nonOwner); err == nil && crewMgr != nil {
+					crewMgr.notifyTaskOrRunCancelled(&cSum, sum.TaskID, "Cancelled by user.")
+				}
 			}
+		}
+		if crewMgr != nil {
+			crewMgr.cancelActiveCrewsForOwnerSession(s.id, "Cancelled by user.")
 		}
 	}
 }
@@ -626,6 +674,10 @@ func (s *liveSession) captureAgentRunGen() uint64 {
 // sequential owner turns (allowing 3-minute warm codex app-server reuse across
 // turns) or spins up an isolated ephemeral Runner when busy or non-owner.
 func (s *liveSession) acquireWarmStreamRunner() (*agentcli.Runner, func(evict bool), bool) {
+	return s.acquireWarmStreamRunnerForRun("")
+}
+
+func (s *liveSession) acquireWarmStreamRunnerForRun(runID string) (*agentcli.Runner, func(evict bool), bool) {
 	if s == nil || !s.isOwnerSession() || s.isAgentClosed() {
 		ephemeral := agentcli.NewRunner()
 		var once sync.Once
@@ -650,6 +702,7 @@ func (s *liveSession) acquireWarmStreamRunner() (*agentcli.Runner, func(evict bo
 	}
 	r := s.agentWarmRunner
 	s.agentWarmRunnerBusy = true
+	s.agentWarmRunnerRunID = strings.TrimSpace(runID)
 	s.agentMu.Unlock()
 
 	if createdNew {
@@ -669,6 +722,7 @@ func (s *liveSession) acquireWarmStreamRunner() (*agentcli.Runner, func(evict bo
 					}
 					s.agentWarmRunner = nil
 					s.agentWarmRunnerBusy = false
+					s.agentWarmRunnerRunID = ""
 				}
 				s.agentMu.Unlock()
 				if toClose != nil {
@@ -683,6 +737,7 @@ func (s *liveSession) acquireWarmStreamRunner() (*agentcli.Runner, func(evict bo
 				if s.agentWarmRunner == watched {
 					s.agentWarmRunner = nil
 					s.agentWarmRunnerBusy = false
+					s.agentWarmRunnerRunID = ""
 				}
 				s.agentMu.Unlock()
 				_ = watched.Close()
@@ -697,6 +752,7 @@ func (s *liveSession) acquireWarmStreamRunner() (*agentcli.Runner, func(evict bo
 			s.agentMu.Lock()
 			if s.agentWarmRunner == r {
 				s.agentWarmRunnerBusy = false
+				s.agentWarmRunnerRunID = ""
 				if evict || s.agentClosed || s.sessionContext().Err() != nil {
 					toClose = s.agentWarmRunner
 					s.agentWarmRunner = nil
@@ -719,19 +775,25 @@ func (s *liveSession) evictWarmStreamRunner() {
 		return
 	}
 	s.agentMu.Lock()
-	warm := s.agentWarmRunner
+	var warmToClose *agentcli.Runner
+	if !s.agentWarmRunnerBusy {
+		warmToClose = s.agentWarmRunner
+	}
 	s.agentWarmRunner = nil
 	s.agentWarmRunnerBusy = false
+	s.agentWarmRunnerRunID = ""
 	s.agentMu.Unlock()
-	if warm != nil {
-		_ = warm.Close()
+	if warmToClose != nil {
+		_ = warmToClose.Close()
 	}
 }
 
 func (s *liveSession) recordAgentCancelSync(runID string) {
 	trimmed := strings.TrimSpace(runID)
 	var cancels []context.CancelFunc
-	var waitDone chan struct{}
+	var waitDones []chan struct{}
+	var warmToClose *agentcli.Runner
+	var warmToCancel *agentcli.Runner
 
 	s.agentMu.Lock()
 	if trimmed == "" {
@@ -741,7 +803,15 @@ func (s *liveSession) recordAgentCancelSync(runID string) {
 				cancels = append(cancels, fn)
 			}
 		}
-		waitDone = s.agentActiveRunDone
+		for _, ar := range s.agentActiveRuns {
+			if ar != nil && ar.done != nil {
+				waitDones = append(waitDones, ar.done)
+			}
+		}
+		warmToClose = s.agentWarmRunner
+		s.agentWarmRunner = nil
+		s.agentWarmRunnerBusy = false
+		s.agentWarmRunnerRunID = ""
 	} else {
 		if s.agentCancelledRuns == nil {
 			s.agentCancelledRuns = make(map[string]struct{})
@@ -758,8 +828,18 @@ func (s *liveSession) recordAgentCancelSync(runID string) {
 		if fn := s.agentPendingRuns[trimmed]; fn != nil {
 			cancels = append(cancels, fn)
 		}
-		if s.agentActiveRunID == trimmed {
-			waitDone = s.agentActiveRunDone
+		if ar := s.agentActiveRuns[trimmed]; ar != nil && ar.done != nil {
+			waitDones = append(waitDones, ar.done)
+		}
+		if !s.agentWarmRunnerBusy {
+			warmToClose = s.agentWarmRunner
+			s.agentWarmRunner = nil
+			s.agentWarmRunnerRunID = ""
+		} else if s.agentWarmRunnerRunID == trimmed {
+			warmToCancel = s.agentWarmRunner
+			s.agentWarmRunner = nil
+			s.agentWarmRunnerBusy = false
+			s.agentWarmRunnerRunID = ""
 		}
 	}
 	s.agentMu.Unlock()
@@ -770,81 +850,53 @@ func (s *liveSession) recordAgentCancelSync(runID string) {
 	if runner := s.ensureAgentRunner(); runner != nil {
 		runner.Cancel(trimmed)
 	}
-	s.evictWarmStreamRunner()
+	if warmToClose != nil {
+		_ = warmToClose.Close()
+	}
+	if warmToCancel != nil {
+		warmToCancel.Cancel(trimmed)
+	}
 	if s.agent != nil {
 		mgr := s.agent.ensureAgentTaskManager()
 		nonOwner := !s.isOwnerSession()
+		var crewMgr *agentCrewManager
+		if !nonOwner {
+			crewMgr = s.agent.ensureAgentCrewManager()
+		}
 		if trimmed != "" {
-			_, _ = mgr.CancelTask(trimmed, s.id, nonOwner)
+			if sum, err := mgr.CancelTask(trimmed, s.id, nonOwner); err == nil {
+				if crewMgr != nil {
+					crewMgr.notifyTaskOrRunCancelled(&sum, trimmed, "Cancelled by user.")
+				}
+			} else if crewMgr != nil {
+				crewMgr.notifyTaskOrRunCancelled(nil, trimmed, "Cancelled by user.")
+			}
 		} else {
 			for _, sum := range mgr.ListForSession(s.id, nonOwner) {
 				if isAgentTaskActiveStatus(sum.Status) {
-					_, _ = mgr.CancelTask(sum.TaskID, s.id, nonOwner)
+					if cSum, err := mgr.CancelTask(sum.TaskID, s.id, nonOwner); err == nil && crewMgr != nil {
+						crewMgr.notifyTaskOrRunCancelled(&cSum, sum.TaskID, "Cancelled by user.")
+					}
 				}
+			}
+			if crewMgr != nil {
+				crewMgr.cancelActiveCrewsForOwnerSession(s.id, "Cancelled by user.")
 			}
 		}
 	}
-	if waitDone != nil {
+	if len(waitDones) > 0 {
 		timer := time.NewTimer(500 * time.Millisecond)
-		select {
-		case <-waitDone:
-		case <-s.sessionContext().Done():
-		case <-timer.C:
-		}
-		timer.Stop()
-	}
-}
-
-// acquireAgentRunInFlight acquires the session's foreground run slot, awaiting
-// bounded teardown of any prior foreground run that has already been cancelled
-// (e.g. a Steer AgentMsgRun arriving immediately after AgentMsgCancel).
-func (s *liveSession) acquireAgentRunInFlight(runID string) (uint64, func(), bool) {
-	if !s.agentRunInFlight.CompareAndSwap(false, true) {
-		s.agentMu.Lock()
-		activeID := s.agentActiveRunID
-		activeGen := s.agentActiveRunGen
-		waitDone := s.agentActiveRunDone
-		priorCancelled := waitDone != nil && s.isAgentRunCancelledLocked(activeID, activeGen)
-		s.agentMu.Unlock()
-		if !priorCancelled {
-			return 0, nil, false
-		}
-		timer := time.NewTimer(3 * time.Second)
-		select {
-		case <-waitDone:
-		case <-s.sessionContext().Done():
-		case <-timer.C:
-		}
-		timer.Stop()
-		if !s.agentRunInFlight.CompareAndSwap(false, true) {
-			return 0, nil, false
+		defer timer.Stop()
+		for _, waitDone := range waitDones {
+			select {
+			case <-waitDone:
+			case <-s.sessionContext().Done():
+				return
+			case <-timer.C:
+				return
+			}
 		}
 	}
-	runDone := make(chan struct{})
-	s.agentMu.Lock()
-	runGen := s.agentRunGen
-	s.agentActiveRunID = runID
-	s.agentActiveRunGen = runGen
-	s.agentActiveRunDone = runDone
-	s.agentMu.Unlock()
-
-	var releaseOnce bool
-	release := func() {
-		s.agentMu.Lock()
-		if releaseOnce {
-			s.agentMu.Unlock()
-			return
-		}
-		releaseOnce = true
-		if s.agentActiveRunDone == runDone {
-			s.agentActiveRunID = ""
-			s.agentActiveRunDone = nil
-		}
-		s.agentMu.Unlock()
-		s.agentRunInFlight.Store(false)
-		close(runDone)
-	}
-	return runGen, release, true
 }
 
 func (s *liveSession) isAgentExplicitlyCancelled(runID string, runGen uint64) bool {
@@ -1138,15 +1190,22 @@ func (s *liveSession) stopAgentPtyEpoch(epoch uint64) {
 	s.agentPtyReqID = ""
 	s.agentPtyAgentID = ""
 	s.agentPtyCwd = ""
+	s.agentPtyConvID = ""
+	managed := s.agentPtyManaged
+	s.agentPtyManaged = nil
 	runner := s.agentRunner
 	writer := s.agentPtyWriter
 	s.agentPtyWriter = nil
 	s.agentMu.Unlock()
-	if writer != nil {
-		writer.close()
-	}
-	if runner != nil {
-		_ = runner.ClosePTY()
+	if managed != nil {
+		managed.detachAndClose()
+	} else {
+		if writer != nil {
+			writer.close()
+		}
+		if runner != nil {
+			_ = runner.ClosePTY()
+		}
 	}
 }
 

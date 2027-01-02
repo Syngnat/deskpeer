@@ -97,7 +97,11 @@ type warmCodexAppServer struct {
 }
 
 func newWarmCodexAppServer(key warmCodexSessionKey, execBin string, execArgs []string, realCwd string) (*warmCodexAppServer, error) {
-	proc, err := startInteractiveStreamProcess(execBin, execArgs, realCwd, enrichedEnv())
+	return newWarmCodexAppServerWithOrchEnv(key, execBin, execArgs, realCwd, nil)
+}
+
+func newWarmCodexAppServerWithOrchEnv(key warmCodexSessionKey, execBin string, execArgs []string, realCwd string, orchEnv map[string]string) (*warmCodexAppServer, error) {
+	proc, err := startStreamProcessWithStdinAndTransform(execBin, execArgs, realCwd, enrichedEnv(), true, applyOrchEnvOverlay(orchEnv))
 	if err != nil {
 		return nil, err
 	}
@@ -592,15 +596,10 @@ func (r *Runner) acquireCodexAppServerForRun(
 		return nil, nil, nil, false, "", nil, err
 	}
 
-	matchedWarm, staleWarm := r.popMatchingWarmCodex(wantKey)
-	if staleWarm != nil {
-		_, _ = staleWarm.terminateAndDrain(true)
-	}
-	if matchedWarm != nil {
-		ws = matchedWarm
-		wasWarm = true
-	} else {
-		ws, err = newWarmCodexAppServer(wantKey, execBin, execArgs, realCwd)
+	if len(req.OrchEnv) > 0 {
+		// Never share warm codex app-server processes across Crew dispatches so
+		// per-dispatch DESKPEER_ORCH_TOKEN credentials remain strictly isolated.
+		ws, err = newWarmCodexAppServerWithOrchEnv(wantKey, execBin, execArgs, realCwd, req.OrchEnv)
 		if err != nil {
 			r.mu.Lock()
 			if r.activeRun == runState {
@@ -611,6 +610,28 @@ func (r *Runner) acquireCodexAppServerForRun(
 			r.startMu.Unlock()
 			cancel()
 			return nil, nil, nil, false, "", nil, err
+		}
+	} else {
+		matchedWarm, staleWarm := r.popMatchingWarmCodex(wantKey)
+		if staleWarm != nil {
+			_, _ = staleWarm.terminateAndDrain(true)
+		}
+		if matchedWarm != nil {
+			ws = matchedWarm
+			wasWarm = true
+		} else {
+			ws, err = newWarmCodexAppServer(wantKey, execBin, execArgs, realCwd)
+			if err != nil {
+				r.mu.Lock()
+				if r.activeRun == runState {
+					r.activeRun = nil
+				}
+				r.mu.Unlock()
+				close(runState.done)
+				r.startMu.Unlock()
+				cancel()
+				return nil, nil, nil, false, "", nil, err
+			}
 		}
 	}
 	r.startMu.Unlock()

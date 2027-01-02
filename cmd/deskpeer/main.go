@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/url"
@@ -24,6 +25,7 @@ import (
 
 	"syngnat.top/deskpeer/cmd/deskpeer/ui_n4/gallery"
 	"syngnat.top/deskpeer/internal/agentapp"
+	"syngnat.top/deskpeer/internal/agentcli"
 	"syngnat.top/deskpeer/internal/client"
 	"syngnat.top/deskpeer/internal/clipboard"
 	"syngnat.top/deskpeer/internal/crashlog"
@@ -195,6 +197,7 @@ type app struct {
 	signalMux                      *accountSignalMux
 	prefsSaveMu                    sync.Mutex
 	prefsSaveSeq                   uint64
+	localPrefsWriteMu              sync.Mutex
 	sidebarWidthMu                 sync.Mutex
 	sidebarWidthTimer              *time.Timer
 	sidebarWidthPending            bool
@@ -374,19 +377,61 @@ type app struct {
 	macLaunchHost             string
 }
 
+func shouldAttachConsoleForAgentSubargs(subArgs []string) bool {
+	if len(subArgs) == 0 {
+		return false
+	}
+	switch subArgs[0] {
+	case "orch", "--orch", "status", "agents", "login", "help", "--help", "-h", "version", "--version":
+		return true
+	case "mcp":
+		return len(subArgs) > 1
+	default:
+		return false
+	}
+}
+
+func runDesktopOrchArgDispatchWithAttach(
+	args, env []string,
+	attachFn func(),
+	stdioFn func() (io.Writer, io.Writer),
+) (int, bool) {
+	if len(args) > 0 {
+		switch args[0] {
+		case "--orch", "orch":
+			if attachFn != nil {
+				attachFn()
+			}
+			var stdout, stderr io.Writer
+			if stdioFn != nil {
+				stdout, stderr = stdioFn()
+			}
+			return agentcli.RunOrchSubcommand(args[1:], env, stdout, stderr), true
+		}
+	}
+	return 0, false
+}
+
+func runDesktopOrchArgDispatch(args, env []string, stdout, stderr io.Writer) (int, bool) {
+	return runDesktopOrchArgDispatchWithAttach(args, env, nil, func() (io.Writer, io.Writer) {
+		return stdout, stderr
+	})
+}
+
 func main() {
+	if exitCode, ok := runDesktopOrchArgDispatchWithAttach(
+		os.Args[1:],
+		os.Environ(),
+		attachParentConsoleIfUnredirected,
+		func() (io.Writer, io.Writer) { return os.Stdout, os.Stderr },
+	); ok {
+		os.Exit(exitCode)
+	}
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "--agent":
-			if len(os.Args) > 2 {
-				switch os.Args[2] {
-				case "status", "agents", "login", "help", "--help", "-h", "version", "--version":
-					attachParentConsoleIfUnredirected()
-				case "mcp":
-					if len(os.Args) > 3 {
-						attachParentConsoleIfUnredirected()
-					}
-				}
+			if shouldAttachConsoleForAgentSubargs(os.Args[2:]) {
+				attachParentConsoleIfUnredirected()
 			}
 			agentapp.Run(os.Args[2:])
 			return

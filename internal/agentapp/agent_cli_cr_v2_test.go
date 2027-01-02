@@ -145,7 +145,8 @@ exit 0
 	})
 	for {
 		m := recvAgentWire(t, ch)
-		if m.Type == protocol.AgentMsgPtyOutput {
+		if m.Type == protocol.AgentMsgPtyOutput || m.Type == protocol.AgentMsgTaskUpdate ||
+			(m.Type == protocol.AgentMsgEvent && m.Event != nil && m.Event.Kind == protocol.AgentEventStatus) {
 			continue
 		}
 		if m.Type != protocol.AgentMsgError || m.ErrorCode != "stream_not_supported" || m.RunID != "run-fail-1" {
@@ -161,7 +162,8 @@ exit 0
 	})
 	for {
 		m := recvAgentWire(t, ch)
-		if m.Type == protocol.AgentMsgPtyOutput {
+		if m.Type == protocol.AgentMsgPtyOutput || m.Type == protocol.AgentMsgTaskUpdate ||
+			(m.Type == protocol.AgentMsgEvent && m.Event != nil && m.Event.Kind == protocol.AgentEventStatus) {
 			continue
 		}
 		if m.Type != protocol.AgentMsgError || m.RunID != "run-fail-2" {
@@ -546,21 +548,42 @@ exit 0
 		}
 	}
 
-	// Send concurrent run #2 -> MUST immediately return run_already_active without spawning!
+	recvNonTaskUpdate := func() protocol.AgentMessage {
+		for {
+			m := recvAgentWire(t, ch)
+			if m.Type == protocol.AgentMsgTaskUpdate ||
+				(m.Type == protocol.AgentMsgEvent && m.Event != nil && m.Event.Kind == protocol.AgentEventStatus) {
+				continue
+			}
+			return m
+		}
+	}
+
+	// Send concurrent run #2 on the SAME conversation -> MUST immediately return run_already_active without spawning!
 	sendAgentWire(t, dc, protocol.AgentMessage{
 		Type: protocol.AgentMsgRun, RequestID: "req-2", RunID: "run-2",
-		AgentID: agentcli.KindAgy, Cwd: allowed, Prompt: "second",
+		AgentID: agentcli.KindAgy, Cwd: allowed, ConversationID: "conv-run1", Prompt: "second",
 	})
-	dupErr := recvAgentWire(t, ch)
+	dupErr := recvNonTaskUpdate()
 	if dupErr.Type != protocol.AgentMsgError || dupErr.ErrorCode != "run_already_active" || dupErr.RunID != "run-2" || dupErr.RequestID != "req-2" {
-		t.Fatalf("expected immediate run_already_active for run-2, got %+v", dupErr)
+		t.Fatalf("expected immediate run_already_active for same-conversation run-2, got %+v", dupErr)
+	}
+
+	// Send duplicate RunID="run-1" -> MUST also immediately return run_already_active!
+	sendAgentWire(t, dc, protocol.AgentMessage{
+		Type: protocol.AgentMsgRun, RequestID: "req-dup-id", RunID: "run-1",
+		AgentID: agentcli.KindAgy, Cwd: allowed, Prompt: "dup-id",
+	})
+	dupIDErr := recvNonTaskUpdate()
+	if dupIDErr.Type != protocol.AgentMsgError || dupIDErr.ErrorCode != "run_already_active" || dupIDErr.RunID != "run-1" || dupIDErr.RequestID != "req-dup-id" {
+		t.Fatalf("expected immediate run_already_active for duplicate RunID=run-1, got %+v", dupIDErr)
 	}
 
 	// Release run #1 and verify it finishes cleanly.
 	if err := os.WriteFile(releaseFile, []byte("go"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	doneMsg := recvAgentWire(t, ch)
+	doneMsg := recvNonTaskUpdate()
 	if doneMsg.Type != protocol.AgentMsgEvent || doneMsg.RunID != "run-1" || doneMsg.Event == nil || doneMsg.Event.Kind != protocol.AgentEventTurnDone {
 		t.Fatalf("expected turn_done for run-1, got %+v", doneMsg)
 	}
@@ -989,4 +1012,3 @@ sleep 30
 			cutoffBefore, cutoffAfter, activeEpoch, writerAfter)
 	}
 }
-

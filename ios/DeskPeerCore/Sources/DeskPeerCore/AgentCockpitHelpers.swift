@@ -91,18 +91,65 @@ public enum AgentCockpitReducer {
             state.isLoadingTasks = false
             if let tasks = message.tasks {
                 state.tasks = tasks
+                for t in tasks where AgentBackgroundReattach.isTerminalTaskStatus(t.status) {
+                    AgentBackgroundReattach.removeDetachedRun(
+                        runId: t.runId.isEmpty ? t.taskId : t.runId,
+                        taskId: t.taskId,
+                        in: &state
+                    )
+                }
             }
 
         case AgentMessage.typeTaskSubscribed:
             state.isLoadingTasks = false
+            let msgReqId = message.requestId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if msgReqId.isEmpty || msgReqId == state.pendingTaskSubscribeRequestId {
+                state.pendingTaskSubscribeRequestId = nil
+            }
             if let task = message.task {
+                let rid = task.runId.isEmpty ? task.taskId : task.runId
+                if !task.conversationId.isEmpty && task.crewRole.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != "worker" {
+                    AgentBackgroundReattach.onBackgroundConversationDiscovered(
+                        runId: rid,
+                        taskId: task.taskId,
+                        agentId: task.agentId,
+                        cwd: task.cwd,
+                        conversationId: task.conversationId,
+                        titleHint: task.title,
+                        updatedAtSec: max(task.updatedAt, task.createdAt),
+                        in: &state
+                    )
+                }
+                if AgentBackgroundReattach.isTerminalTaskStatus(task.status) {
+                    AgentBackgroundReattach.removeDetachedRun(runId: rid, taskId: task.taskId, in: &state)
+                }
+                upsertTask(task, in: &state.tasks)
+                let taskConv = task.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let curConv = state.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isStaleHijack = ((!rid.isEmpty && state.discardedRunIds.contains(rid)) ||
+                    (!task.taskId.isEmpty && state.discardedRunIds.contains(task.taskId))) &&
+                    state.activeTaskId != task.taskId &&
+                    (taskConv.isEmpty || curConv != taskConv)
+                if isStaleHijack {
+                    return
+                }
+                let switchedConv = !curConv.isEmpty && !taskConv.isEmpty && curConv != taskConv
                 let switchedTask = (state.activeTaskId != nil && !state.activeTaskId!.isEmpty && state.activeTaskId != task.taskId)
-                if switchedTask {
+                let wasAwaitingInitialReplay = state.awaitingReattachReplay
+                let alreadyReplayedForThisTask = !wasAwaitingInitialReplay &&
+                    !switchedConv &&
+                    !switchedTask &&
+                    state.activeTaskId == task.taskId &&
+                    state.lastSeq > 0 &&
+                    !rid.isEmpty &&
+                    state.messages.contains(where: { $0.role == .assistant && ($0.runId == rid || $0.id == rid) })
+                state.lastSeq = alreadyReplayedForThisTask ? state.lastSeq : 0
+                state.awaitingReattachReplay = false
+                if switchedTask || switchedConv {
                     state.activeWorktreePath = ""
                     state.activeWorktreeBranch = ""
                     AgentStreamReducer.settleExternalLiveHistoryInPlace(&state)
                 }
-                upsertTask(task, in: &state.tasks)
                 state.activeTaskId = task.taskId
                 if !task.agentId.isEmpty {
                     state.selectedAgentId = task.agentId
@@ -113,52 +160,69 @@ public enum AgentCockpitReducer {
                 }
                 if !task.conversationId.isEmpty {
                     state.conversationId = task.conversationId
+                    state.unreadDoneConversationIds.remove(taskConv)
+                }
+                if state.statusBanner == AgentStreamReducer.reconnectingBackgroundStatusText {
+                    state.statusBanner = nil
                 }
                 if !task.approvalPolicy.isEmpty {
                     state.approvalPolicy = AgentCockpitPolicy.normalizeApprovalPolicy(task.approvalPolicy)
                 }
                 state.pendingApproval = task.pendingApproval
                 state.pendingQuestion = task.pendingQuestion
-                let rid = task.runId.isEmpty ? task.taskId : task.runId
-                let msgIdx = state.messages.lastIndex(where: { $0.role == .assistant && ($0.runId == rid || $0.id == rid) })
-                let isActiveTask = (task.status == AgentCockpitPolicy.taskStatusRunning ||
-                    task.status == AgentCockpitPolicy.taskStatusAwaitingApproval ||
-                    task.status == AgentCockpitPolicy.taskStatusAwaitingInput)
+                let isActiveTask = AgentBackgroundReattach.isActiveTaskStatus(task.status)
+                AgentBackgroundReattach.unignoreRunIds([rid, task.runId, task.taskId], in: &state)
                 if isActiveTask {
-                    AgentStreamReducer.settleExternalLiveHistoryInPlace(&state)
-                    state.activeRunId = rid
-                    state.discardedRunIds.remove(rid)
-                    state.discardedRunOrder.removeAll { $0 == rid }
-                    if let idx = msgIdx {
-                        state.messages[idx].isStreaming = true
-                        state.messages[idx].isCancelled = false
-                        if let apr = task.pendingApproval {
-                            AgentStreamReducer.upsertApproval(apr, in: &state.messages[idx])
-                        }
-                        if let q = task.pendingQuestion {
-                            AgentStreamReducer.upsertQuestion(q, in: &state.messages[idx])
-                        }
-                    } else if task.pendingApproval != nil || task.pendingQuestion != nil {
-                        var created = AgentChatMessage(
-                            id: rid,
-                            runId: rid,
-                            role: .assistant,
-                            isStreaming: true,
-                            agentId: task.agentId,
-                            agentName: task.agentName.isEmpty ? task.agentId : task.agentName,
-                            startedAt: Date()
-                        )
-                        if let apr = task.pendingApproval {
-                            AgentStreamReducer.upsertApproval(apr, in: &created)
-                        }
-                        if let q = task.pendingQuestion {
-                            AgentStreamReducer.upsertQuestion(q, in: &created)
-                        }
-                        state.messages.append(created)
+                    let priorSource: [AgentChatMessage]
+                    if switchedConv || (switchedTask && task.conversationId.isEmpty) {
+                        priorSource = []
+                    } else {
+                        priorSource = state.messages.filter { $0.runId != rid }
                     }
+                    let settledPrior = AgentBackgroundReattach.stripTrailingPartialHistoryAssistant(
+                        priorSource,
+                        stripTrailingStreamingAssistant: true
+                    )
+                    let existingActiveTurn: [AgentChatMessage]
+                    if switchedConv {
+                        existingActiveTurn = []
+                    } else if wasAwaitingInitialReplay {
+                        existingActiveTurn = state.messages.filter { $0.runId == rid && $0.role == .user }
+                    } else {
+                        existingActiveTurn = state.messages.filter { $0.runId == rid }
+                    }
+                    let preReplayStartedAt = state.messages
+                        .last(where: { $0.runId == rid && $0.role == .assistant })?
+                        .startedAt
+                    var detached = AgentBackgroundReattach.findDetachedRun(in: state, runId: rid, taskId: task.taskId)
+                    if detached?.startedAt == nil, let preReplayStartedAt, var d = detached {
+                        d.startedAt = preReplayStartedAt
+                        detached = d
+                    }
+                    let displayName = state.agents.first(where: { $0.id == task.agentId })?.name.isEmpty == false
+                        ? state.agents.first(where: { $0.id == task.agentId })!.name
+                        : (task.agentName.isEmpty ? task.agentId : task.agentName)
+                    state.messages = AgentBackgroundReattach.hydrateActiveTaskTurn(
+                        priorMessages: settledPrior,
+                        existingActiveTurn: existingActiveTurn,
+                        targetRun: rid,
+                        agentId: task.agentId,
+                        agentName: displayName,
+                        taskTitle: task.title,
+                        taskCreatedAtSec: task.createdAt,
+                        pendingApproval: task.pendingApproval,
+                        pendingQuestion: task.pendingQuestion,
+                        detached: detached
+                    )
+                    state.externalInProgress = false
+                    state.activeRunId = rid
                 } else {
-                    state.activeRunId = nil
-                    if let idx = msgIdx {
+                    state.pendingApproval = nil
+                    state.pendingQuestion = nil
+                    if state.activeRunId == rid || state.activeRunId == task.taskId {
+                        state.activeRunId = nil
+                    }
+                    if let idx = state.messages.lastIndex(where: { $0.role == .assistant && ($0.runId == rid || $0.id == rid) }) {
                         state.messages[idx].isStreaming = false
                         state.messages[idx].activePhase = ""
                         state.messages[idx].statusText = ""
@@ -184,10 +248,11 @@ public enum AgentCockpitReducer {
                     }
                 }
             } else if let tid = message.taskId, !tid.isEmpty {
+                if state.activeTaskId != tid {
+                    state.lastSeq = 0
+                }
                 state.activeTaskId = tid
-            }
-            if let last = message.lastSeq, last > state.lastSeq {
-                state.lastSeq = last
+                AgentBackgroundReattach.unignoreRunIds([tid], in: &state)
             }
             if message.truncated == true {
                 state.cockpitNotice = CoreL10n.t("部分早期任务输出已被主机裁剪，已同步最新片段。")
@@ -195,16 +260,68 @@ public enum AgentCockpitReducer {
 
         case AgentMessage.typeTaskUpdate:
             if let task = message.task {
+                let rid = task.runId.isEmpty ? task.taskId : task.runId
+                let isWorker = task.crewRole.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "worker"
+                let prevStatus = state.tasks.first(where: { $0.taskId == task.taskId })?.status ?? ""
+                let wasTerminal = AgentBackgroundReattach.isTerminalTaskStatus(prevStatus)
+                let hadDetached = AgentBackgroundReattach.findDetachedRun(in: state, runId: rid, taskId: task.taskId) != nil
+                if !task.conversationId.isEmpty && !isWorker {
+                    AgentBackgroundReattach.onBackgroundConversationDiscovered(
+                        runId: rid,
+                        taskId: task.taskId,
+                        agentId: task.agentId,
+                        cwd: task.cwd,
+                        conversationId: task.conversationId,
+                        titleHint: task.title,
+                        updatedAtSec: max(task.updatedAt, task.createdAt),
+                        in: &state
+                    )
+                }
+                let isTerminal = AgentBackgroundReattach.isTerminalTaskStatus(task.status)
+                if isTerminal {
+                    AgentBackgroundReattach.removeDetachedRun(runId: rid, taskId: task.taskId, in: &state)
+                }
                 upsertTask(task, in: &state.tasks)
-                if state.activeTaskId == task.taskId || (state.activeRunId != nil && state.activeRunId == task.runId) {
-                    state.pendingApproval = task.pendingApproval
-                    state.pendingQuestion = task.pendingQuestion
-                    if task.status == AgentCockpitPolicy.taskStatusDone ||
-                        task.status == AgentCockpitPolicy.taskStatusError ||
-                        task.status == AgentCockpitPolicy.taskStatusCancelled {
+                let taskConv = task.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let curConv = state.conversationId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let matchesCurrent = state.activeTaskId == task.taskId ||
+                    (state.activeRunId != nil && (state.activeRunId == task.runId || state.activeRunId == task.taskId)) ||
+                    (!taskConv.isEmpty && taskConv == curConv)
+                if !matchesCurrent &&
+                    !isWorker &&
+                    isTerminal &&
+                    (!wasTerminal || hadDetached) &&
+                    !taskConv.isEmpty &&
+                    (task.status == AgentCockpitPolicy.taskStatusDone || task.status == AgentCockpitPolicy.taskStatusError) {
+                    state.unreadDoneConversationIds.insert(taskConv)
+                }
+                if state.activeTaskId == task.taskId ||
+                    (state.activeRunId != nil && (state.activeRunId == task.runId || state.activeRunId == task.taskId)) {
+                    if isTerminal {
+                        state.pendingApproval = nil
+                        state.pendingQuestion = nil
+                        state.awaitingReattachReplay = false
                         if state.activeRunId == task.runId || state.activeRunId == task.taskId {
                             state.activeRunId = nil
                         }
+                        if let idx = state.messages.lastIndex(where: { $0.role == .assistant && ($0.runId == rid || $0.id == rid) }),
+                           state.messages[idx].isStreaming {
+                            state.messages[idx].isStreaming = false
+                            state.messages[idx].activePhase = ""
+                            state.messages[idx].statusText = ""
+                            let isDone = task.status == AgentCockpitPolicy.taskStatusDone
+                            let isCancelled = task.status == AgentCockpitPolicy.taskStatusCancelled
+                            state.messages[idx].isCancelled = isDone ? false : (isCancelled || state.messages[idx].isCancelled)
+                            if !isDone && !isCancelled && !task.error.isEmpty && (state.messages[idx].error?.isEmpty ?? true) {
+                                state.messages[idx].error = task.error
+                            }
+                            for tIdx in state.messages[idx].tools.indices where state.messages[idx].tools[tIdx].status == .running {
+                                state.messages[idx].tools[tIdx].status = isDone ? .succeeded : .failed
+                            }
+                        }
+                    } else {
+                        state.pendingApproval = task.pendingApproval
+                        state.pendingQuestion = task.pendingQuestion
                     }
                 }
             }
@@ -232,6 +349,7 @@ public enum AgentCockpitReducer {
             state.activeWorktreeBranch = message.branch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             state.conversationId = message.task?.conversationId ?? ""
             state.lastSeq = 0
+            state.awaitingReattachReplay = false
             if !newRunId.isEmpty {
                 state.discardedRunIds.remove(newRunId)
                 let promptText = message.prompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -429,6 +547,7 @@ public enum AgentSlashCommand: String, CaseIterable, Identifiable, Sendable {
     case screenshot = "/screenshot"
     case review = "/review"
     case handoff = "/handoff"
+    case crew = "/crew"
 
     public var id: String { rawValue }
 
@@ -450,6 +569,8 @@ public enum AgentSlashCommand: String, CaseIterable, Identifiable, Sendable {
             return CoreL10n.t("发起多 Agent 交叉代码审查")
         case .handoff:
             return CoreL10n.t("将当前任务交接给其他 Agent")
+        case .crew:
+            return CoreL10n.t("启动智脑多 Agent 协同编排")
         }
     }
 
@@ -462,6 +583,7 @@ public enum AgentSlashCommand: String, CaseIterable, Identifiable, Sendable {
         case .screenshot: return "camera.viewfinder"
         case .review: return "eye.circle"
         case .handoff: return "arrow.triangle.branch"
+        case .crew: return "sparkles"
         }
     }
 

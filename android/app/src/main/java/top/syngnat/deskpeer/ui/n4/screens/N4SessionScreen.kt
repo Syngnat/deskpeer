@@ -63,7 +63,7 @@ fun N4SessionScreen(
     val appUiState by viewModel.uiState.collectAsStateWithLifecycle()
     val state = chromeState ?: return
     val engine = viewModel.sessionController()
-    if (state.agentMode && engine != null && state.phase == SessionPhase.CONNECTED) {
+    if (state.agentMode && engine != null && (state.phase == SessionPhase.CONNECTED || state.reconnectingAgent)) {
         N4AgentSessionScreen(viewModel, engine, onExit); return
     }
     if ((state.headlessMode || state.shellMode) && engine != null && state.phase == SessionPhase.CONNECTED) {

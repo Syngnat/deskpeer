@@ -4,6 +4,7 @@ import top.syngnat.deskpeer.core.model.AgentApprovalRequest
 import top.syngnat.deskpeer.core.model.AgentArenaEntry
 import top.syngnat.deskpeer.core.model.AgentArtifact
 import top.syngnat.deskpeer.core.model.AgentCatalog
+import top.syngnat.deskpeer.core.model.AgentCrewRunSummary
 import top.syngnat.deskpeer.core.model.AgentDescriptor
 import top.syngnat.deskpeer.core.model.AgentDirEntry
 import top.syngnat.deskpeer.core.model.AgentDiscoveredWorkspace
@@ -72,6 +73,8 @@ data class AgentChatMessage(
     val attachments: List<AgentAttachmentItem> = emptyList(),
     val thinking: String = "",
     val tools: List<AgentToolCard> = emptyList(),
+    val blocks: List<AgentMessageBlock> = emptyList(),
+    val needTextBreak: Boolean = false,
     val model: String = "",
     val statusText: String = "",
     val error: String? = null,
@@ -109,11 +112,21 @@ data class AgentSessionSnapshot(
     val conversationId: String = "",
     val messages: List<AgentChatMessage> = emptyList(),
     val interactionMode: AgentInteractionMode = AgentInteractionMode.CHAT,
+    val supportsTasks: Boolean = true,
+    val activeRunId: String? = null,
     val activeTaskId: String = "",
     val lastTaskSeq: Long = 0L,
+    val detachedRuns: Map<String, AgentDetachedRun> = emptyMap(),
+    val tasks: List<AgentTaskSummary> = emptyList(),
+    val unreadDoneConversationIds: Set<String> = emptySet(),
     val approvalPolicy: String = Wire.AGENT_APPROVAL_POLICY_BALANCED,
     val activeWorktreePath: String = "",
     val activeWorktreeBranch: String = "",
+    val crewModeEnabled: Boolean = false,
+    val crewAllowedAgents: List<String> = emptyList(),
+    val crewMaxParallel: Int = AgentCrewReducer.DEFAULT_MAX_PARALLEL,
+    val activeCrew: AgentCrewRunSummary? = null,
+    val crewHistory: List<AgentCrewRunSummary> = emptyList(),
 )
 
 data class AgentSessionState(
@@ -140,7 +153,10 @@ data class AgentSessionState(
     val messages: List<AgentChatMessage> = emptyList(),
     val pendingAttachments: List<AgentAttachmentItem> = emptyList(),
     val activeRunId: String? = null,
+    val awaitingReattachReplay: Boolean = false,
     val discardedRunIds: Set<String> = emptySet(),
+    val detachedRuns: Map<String, AgentDetachedRun> = emptyMap(),
+    val unreadDoneConversationIds: Set<String> = emptySet(),
     val status: String = "",
     val error: String? = null,
     val ptyOpening: Boolean = false,
@@ -205,6 +221,18 @@ data class AgentSessionState(
     val arenaError: String? = null,
     val workspaceContext: AgentWorkspaceContext? = null,
     val workspaceContextLoading: Boolean = false,
+    val supportsCrew: Boolean = false,
+    val crewModeEnabled: Boolean = false,
+    val crewAllowedAgents: List<String> = emptyList(),
+    val crewMaxParallel: Int = AgentCrewReducer.DEFAULT_MAX_PARALLEL,
+    val activeCrew: AgentCrewRunSummary? = null,
+    val crewHistory: List<AgentCrewRunSummary> = emptyList(),
+    val crewSheetOpen: Boolean = false,
+    val steerTargetDispatchId: String? = null,
+    val steerInterrupt: Boolean = true,
+    val armedCrewAction: String = "",
+    val armedCrewActionAtMs: Long = 0L,
+    val diffCwdOverride: String = "",
 ) {
     val selectedAgent: AgentDescriptor?
         get() = agents.firstOrNull { it.id == selectedAgentId }
@@ -234,7 +262,7 @@ data class AgentSessionState(
         get() = pendingAttachments.any { it.ready && it.error.isNullOrBlank() }
 
     val canSend: Boolean
-        get() = hasSelectableAgent && selectedCwd.isNotBlank() && !isRunning && !hasUploadingAttachments
+        get() = hasSelectableAgent && selectedCwd.isNotBlank() && (!isRunning || !steerTargetDispatchId.isNullOrBlank()) && !hasUploadingAttachments
 
     val supportsStream: Boolean
         get() = selectedAgent?.supportsStream ?: true
@@ -246,7 +274,7 @@ data class AgentSessionState(
         get() = !activeRunId.isNullOrBlank()
 
     val effectiveInspectionCwd: String
-        get() = activeWorktreePath.trim().ifEmpty { selectedCwd.trim() }
+        get() = diffCwdOverride.trim().ifEmpty { activeWorktreePath.trim().ifEmpty { selectedCwd.trim() } }
 }
 
 sealed interface AgentContentBlock {
@@ -260,12 +288,14 @@ data class AgentErrorMatch(
     val matchesCatalog: Boolean = false,
     val matchesAddRoot: Boolean = false,
     val matchesHostBrowse: Boolean = false,
+    val matchesTaskSubscribe: Boolean = false,
 )
 
 object AgentStreamReducer {
     const val MAX_TOOL_OUTPUT_BYTES = 64 * 1024
     const val MAX_THINKING_BYTES = 128 * 1024
     const val MAX_MESSAGE_TEXT_BYTES = 512 * 1024
+    const val RECONNECTING_TASK_STATUS = "Reconnecting — task continues on remote host…"
     private const val TRUNCATION_PREFIX = "…(truncated)\n"
     private const val TRUNCATION_SUFFIX = "\n…(truncated)"
     private val TRUNCATION_PREFIX_BYTES = TRUNCATION_PREFIX.toByteArray(Charsets.UTF_8).size
@@ -274,21 +304,35 @@ object AgentStreamReducer {
 
     fun fromSnapshot(snapshot: AgentSessionSnapshot?): AgentSessionState {
         if (snapshot == null) return AgentSessionState()
-        val keepRunningTools = snapshot.activeTaskId.isNotBlank()
-        val settledMessages = snapshot.messages.map { msg ->
+        val keepRunningTools = snapshot.activeTaskId.isNotBlank() || !snapshot.activeRunId.isNullOrBlank()
+        val resolvedActiveRun = if (snapshot.supportsTasks) {
+            snapshot.activeRunId?.takeIf { it.isNotBlank() }
+                ?: snapshot.activeTaskId.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        val keepStreaming = resolvedActiveRun != null
+        val restoredMessages = snapshot.messages.map { msg ->
             if (msg.streaming) {
-                msg.copy(
-                    streaming = false,
-                    activePhase = "",
-                    statusText = "",
-                    tools = if (keepRunningTools) {
-                        msg.tools
-                    } else {
-                        msg.tools.map { t ->
-                            if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.ERROR) else t
-                        }
-                    },
-                )
+                if (keepStreaming) {
+                    msg.copy(
+                        streaming = true,
+                        statusText = msg.statusText.ifBlank { RECONNECTING_TASK_STATUS },
+                    )
+                } else {
+                    msg.copy(
+                        streaming = false,
+                        activePhase = "",
+                        statusText = "",
+                        tools = if (keepRunningTools) {
+                            msg.tools
+                        } else {
+                            msg.tools.map { t ->
+                                if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.ERROR) else t
+                            }
+                        },
+                    )
+                }
             } else {
                 msg
             }
@@ -301,13 +345,24 @@ object AgentStreamReducer {
             selectedModelByAgent = snapshot.selectedModelByAgent,
             selectedEffortByAgent = snapshot.selectedEffortByAgent,
             conversationId = snapshot.conversationId,
-            messages = settledMessages,
+            messages = restoredMessages,
             interactionMode = snapshot.interactionMode,
+            supportsTasks = snapshot.supportsTasks,
+            activeRunId = resolvedActiveRun,
             activeTaskId = snapshot.activeTaskId,
             lastTaskSeq = snapshot.lastTaskSeq,
+            detachedRuns = snapshot.detachedRuns,
+            tasks = snapshot.tasks,
+            unreadDoneConversationIds = snapshot.unreadDoneConversationIds,
+            status = if (keepStreaming) RECONNECTING_TASK_STATUS else "",
             approvalPolicy = normalizeApprovalPolicy(snapshot.approvalPolicy),
             activeWorktreePath = snapshot.activeWorktreePath,
             activeWorktreeBranch = snapshot.activeWorktreeBranch,
+            crewModeEnabled = snapshot.crewModeEnabled,
+            crewAllowedAgents = snapshot.crewAllowedAgents,
+            crewMaxParallel = AgentCrewReducer.clampMaxParallel(snapshot.crewMaxParallel),
+            activeCrew = snapshot.activeCrew,
+            crewHistory = snapshot.crewHistory,
         )
     }
 
@@ -320,11 +375,21 @@ object AgentStreamReducer {
         conversationId = state.conversationId,
         messages = state.messages,
         interactionMode = state.interactionMode,
+        supportsTasks = state.supportsTasks,
+        activeRunId = state.activeRunId,
         activeTaskId = state.activeTaskId,
         lastTaskSeq = state.lastTaskSeq,
+        detachedRuns = state.detachedRuns,
+        tasks = state.tasks,
+        unreadDoneConversationIds = state.unreadDoneConversationIds,
         approvalPolicy = state.approvalPolicy,
         activeWorktreePath = state.activeWorktreePath,
         activeWorktreeBranch = state.activeWorktreeBranch,
+        crewModeEnabled = state.crewModeEnabled,
+        crewAllowedAgents = state.crewAllowedAgents,
+        crewMaxParallel = state.crewMaxParallel,
+        activeCrew = state.activeCrew,
+        crewHistory = state.crewHistory,
     )
 
     fun reduce(
@@ -334,9 +399,10 @@ object AgentStreamReducer {
         resolveErrorCode: (String?) -> String? = { null },
         preferredAddedRoot: String? = null,
         errorMatch: AgentErrorMatch? = null,
+        persistedSession: AgentPersistedSession? = null,
     ): AgentSessionState {
         return when (message.type.trim().lowercase()) {
-            Wire.AGENT_MSG_CATALOG -> reduceCatalog(state, message, preferredAddedRoot)
+            Wire.AGENT_MSG_CATALOG -> reduceCatalog(state, message, preferredAddedRoot, persistedSession)
             Wire.AGENT_MSG_DIRS -> {
                 val resolvedDir = message.cwd?.takeIf { it.isNotBlank() } ?: state.browsingDir
                 state.copy(
@@ -368,7 +434,9 @@ object AgentStreamReducer {
             )
             Wire.AGENT_MSG_UPLOAD_ACK -> reduceUploadAck(state, message)
             Wire.AGENT_MSG_ERROR -> reduceError(state, message, defaultErrorMessage, resolveErrorCode, errorMatch)
-            else -> AgentCockpitReducer.reduceCockpitMessage(state, message, defaultErrorMessage) ?: state
+            else -> AgentCrewReducer.reduceCrewMessage(state, message)
+                ?: AgentCockpitReducer.reduceCockpitMessage(state, message, defaultErrorMessage)
+                ?: state
         }
     }
 
@@ -454,6 +522,8 @@ object AgentStreamReducer {
             activeRunId = runId,
             activeTaskId = runId,
             lastTaskSeq = 0L,
+            awaitingReattachReplay = false,
+            discardedRunIds = state.discardedRunIds - runId,
             externalInProgress = false,
             activeWorktreePath = if (state.useWorktree) state.activeWorktreePath else "",
             activeWorktreeBranch = if (state.useWorktree) state.activeWorktreeBranch else "",
@@ -477,11 +547,12 @@ object AgentStreamReducer {
             target.supportsStream && !target.supportsPty -> AgentInteractionMode.CHAT
             else -> state.interactionMode
         }
-        val base = if (changed) discardActiveRun(state) else state
+        val base = if (changed) AgentBackgroundReattach.detachActiveRun(state) else state
         return base.copy(
             selectedAgentId = target.id,
             selectedMode = nextMode,
             conversationId = if (changed) "" else base.conversationId,
+            messages = if (changed) emptyList() else base.messages,
             activeTaskId = if (changed) "" else base.activeTaskId,
             lastTaskSeq = if (changed) 0L else base.lastTaskSeq,
             externalInProgress = if (changed) false else base.externalInProgress,
@@ -489,6 +560,12 @@ object AgentStreamReducer {
             activeWorktreeBranch = if (changed) "" else base.activeWorktreeBranch,
             queuedPrompts = if (changed) emptyList() else base.queuedPrompts,
             pendingSteerPrompt = if (changed) "" else base.pendingSteerPrompt,
+            activeCrew = if (changed) AgentCrewReducer.pickCrewForWorkspace(base.crewHistory, base.selectedCwd) else base.activeCrew,
+            steerTargetDispatchId = if (changed) null else base.steerTargetDispatchId,
+            armedCrewAction = if (changed) "" else base.armedCrewAction,
+            armedCrewActionAtMs = if (changed) 0L else base.armedCrewActionAtMs,
+            diffCwdOverride = if (changed) "" else base.diffCwdOverride,
+            status = if (changed) "" else base.status,
             interactionMode = nextInteractionMode,
             error = null,
         )
@@ -538,11 +615,12 @@ object AgentStreamReducer {
         val trimmed = cwd.trim()
         if (trimmed.isEmpty()) return state
         val changed = !pathsEqual(trimmed, state.selectedCwd)
-        val base = if (changed) discardActiveRun(state) else state
+        val base = if (changed) AgentBackgroundReattach.detachActiveRun(state) else state
         return base.copy(
             selectedCwd = trimmed,
             browsingDir = trimmed,
             conversationId = if (changed) "" else base.conversationId,
+            messages = if (changed) emptyList() else base.messages,
             activeTaskId = if (changed) "" else base.activeTaskId,
             lastTaskSeq = if (changed) 0L else base.lastTaskSeq,
             externalInProgress = if (changed) false else base.externalInProgress,
@@ -551,6 +629,12 @@ object AgentStreamReducer {
             pendingAttachments = if (changed) emptyList() else base.pendingAttachments,
             queuedPrompts = if (changed) emptyList() else base.queuedPrompts,
             pendingSteerPrompt = if (changed) "" else base.pendingSteerPrompt,
+            activeCrew = if (changed) AgentCrewReducer.pickCrewForWorkspace(base.crewHistory, trimmed) else base.activeCrew,
+            steerTargetDispatchId = if (changed) null else base.steerTargetDispatchId,
+            armedCrewAction = if (changed) "" else base.armedCrewAction,
+            armedCrewActionAtMs = if (changed) 0L else base.armedCrewActionAtMs,
+            diffCwdOverride = if (changed) "" else base.diffCwdOverride,
+            status = if (changed) "" else base.status,
             error = null,
         )
     }
@@ -582,13 +666,44 @@ object AgentStreamReducer {
                 ?: state.error
             return state.copy(error = err)
         }
-        val base = discardActiveRun(state)
+        val base = AgentBackgroundReattach.detachActiveRun(state)
         val nextMode = targetAgent.defaultMode.ifBlank { targetAgent.modes.firstOrNull().orEmpty() }
             .ifBlank { base.selectedMode }
         val nextInteractionMode = when {
             !targetAgent.supportsStream && targetAgent.supportsPty -> AgentInteractionMode.PTY
             targetAgent.supportsStream && !targetAgent.supportsPty -> AgentInteractionMode.CHAT
             else -> AgentInteractionMode.CHAT
+        }
+        val activeTask = AgentBackgroundReattach.findActiveTaskForConversation(
+            tasks = base.tasks,
+            agentId = targetAgent.id,
+            conversationId = item.conversationId,
+        )
+        val reattachedRunId = activeTask?.let { it.runId.ifBlank { it.taskId } }?.takeIf { it.isNotBlank() }
+        val nextDiscarded = if (activeTask != null) {
+            base.discardedRunIds - setOfNotNull(
+                reattachedRunId,
+                activeTask.taskId.takeIf { it.isNotBlank() },
+            )
+        } else {
+            base.discardedRunIds
+        }
+        val initialMessages = if (activeTask != null && reattachedRunId != null) {
+            val detached = AgentBackgroundReattach.findDetachedRun(base.detachedRuns, reattachedRunId, activeTask.taskId)
+            AgentBackgroundReattach.hydrateActiveTaskTurn(
+                priorMessages = emptyList(),
+                existingActiveTurn = emptyList(),
+                targetRun = reattachedRunId,
+                agentId = targetAgent.id,
+                agentName = targetAgent.name.ifBlank { targetAgent.id },
+                taskTitle = activeTask.title,
+                taskCreatedAtSec = activeTask.createdAt,
+                pendingApproval = activeTask.pendingApproval,
+                pendingQuestion = activeTask.pendingQuestion,
+                detached = detached,
+            )
+        } else {
+            emptyList()
         }
         return base.copy(
             selectedAgentId = targetAgent.id,
@@ -597,23 +712,35 @@ object AgentStreamReducer {
             selectedMode = nextMode,
             conversationId = item.conversationId,
             interactionMode = nextInteractionMode,
-            messages = emptyList(),
+            messages = initialMessages,
             pendingAttachments = emptyList(),
             queuedPrompts = emptyList(),
             pendingSteerPrompt = "",
-            activeRunId = null,
-            activeTaskId = "",
+            activeRunId = reattachedRunId,
+            activeTaskId = activeTask?.taskId.orEmpty(),
             lastTaskSeq = 0L,
+            awaitingReattachReplay = activeTask != null && reattachedRunId != null,
+            discardedRunIds = nextDiscarded,
+            unreadDoneConversationIds = base.unreadDoneConversationIds - item.conversationId.trim(),
             externalInProgress = false,
             activeWorktreePath = "",
             activeWorktreeBranch = "",
+            activeCrew = AgentCrewReducer.pickCrewForWorkspace(
+                history = base.crewHistory,
+                cwd = item.cwd.ifBlank { base.selectedCwd },
+                conversationId = item.conversationId,
+            ),
+            steerTargetDispatchId = null,
+            armedCrewAction = "",
+            armedCrewActionAtMs = 0L,
+            diffCwdOverride = "",
             status = "",
             error = null,
         )
     }
 
     fun onNewConversation(state: AgentSessionState): AgentSessionState {
-        val base = discardActiveRun(state)
+        val base = AgentBackgroundReattach.detachActiveRun(state)
         return base.copy(
             conversationId = "",
             messages = emptyList(),
@@ -623,9 +750,15 @@ object AgentStreamReducer {
             activeRunId = null,
             activeTaskId = "",
             lastTaskSeq = 0L,
+            awaitingReattachReplay = false,
             externalInProgress = false,
             activeWorktreePath = "",
             activeWorktreeBranch = "",
+            activeCrew = null,
+            steerTargetDispatchId = null,
+            armedCrewAction = "",
+            armedCrewActionAtMs = 0L,
+            diffCwdOverride = "",
             status = "",
             error = null,
             ptyOpening = false,
@@ -653,23 +786,21 @@ object AgentStreamReducer {
     fun onChannelClosed(
         state: AgentSessionState,
         channelClosedError: String,
+        reconnectingStatus: String = RECONNECTING_TASK_STATUS,
     ): AgentSessionState {
         val active = state.activeRunId?.takeIf { it.isNotBlank() }
-        val hadActiveStreaming = active != null || state.messages.any { it.streaming }
+        val activeTask = state.activeTaskId.takeIf { it.isNotBlank() }
+        val hasActiveRunOrTask = active != null || activeTask != null || state.messages.any { it.streaming }
         val errText = channelClosedError.takeIf { it.isNotBlank() }
-        val updatedMessages = if (hadActiveStreaming) {
+        val reconnectMsg = reconnectingStatus.trim().ifEmpty { RECONNECTING_TASK_STATUS }
+        val updatedMessages = if (hasActiveRunOrTask) {
             state.messages.map { msg ->
                 val isTarget = msg.streaming ||
                     (active != null && msg.runId == active && msg.role == AgentMessageRole.ASSISTANT)
-                if (isTarget) {
+                if (isTarget && msg.role == AgentMessageRole.ASSISTANT) {
                     msg.copy(
-                        streaming = false,
-                        activePhase = "",
-                        statusText = "",
-                        error = msg.error?.takeIf { it.isNotBlank() } ?: errText,
-                        tools = msg.tools.map { t ->
-                            if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.ERROR) else t
-                        },
+                        streaming = true,
+                        statusText = reconnectMsg,
                     )
                 } else {
                     msg
@@ -677,11 +808,6 @@ object AgentStreamReducer {
             }
         } else {
             state.messages
-        }
-        val nextDiscarded = if (active != null) {
-            recordDiscardedRun(state.discardedRunIds, active)
-        } else {
-            state.discardedRunIds
         }
         val updatedAttachments = state.pendingAttachments.map { att ->
             if (att.uploading) {
@@ -693,10 +819,13 @@ object AgentStreamReducer {
         return state.copy(
             messages = updatedMessages,
             pendingAttachments = updatedAttachments,
-            activeRunId = null,
-            discardedRunIds = nextDiscarded,
-            status = if (hadActiveStreaming) "" else state.status,
-            error = if (hadActiveStreaming) errText ?: state.error else state.error,
+            activeRunId = active ?: activeTask,
+            activeTaskId = state.activeTaskId,
+            awaitingReattachReplay = false,
+            discardedRunIds = state.discardedRunIds,
+            detachedRuns = state.detachedRuns,
+            status = if (hasActiveRunOrTask) reconnectMsg else state.status,
+            error = if (hasActiveRunOrTask) null else state.error,
             ptyOpening = false,
             ptyReady = false,
             ptyAppCursorKeys = false,
@@ -704,7 +833,6 @@ object AgentStreamReducer {
             catalogLoading = false,
             addingRootPath = null,
             hostBrowseLoading = false,
-            queuedPrompts = emptyList(),
             pendingSteerPrompt = "",
             manageBusy = false,
             gitStatusLoading = false,
@@ -746,12 +874,14 @@ object AgentStreamReducer {
         return state.copy(
             messages = updated,
             activeRunId = null,
+            awaitingReattachReplay = false,
             discardedRunIds = recordDiscardedRun(state.discardedRunIds, active),
+            detachedRuns = AgentBackgroundReattach.removeDetachedRun(state.detachedRuns, active, state.activeTaskId),
             status = "",
         )
     }
 
-    private fun recordDiscardedRun(existing: Set<String>, runId: String): Set<String> {
+    internal fun recordDiscardedRun(existing: Set<String>, runId: String): Set<String> {
         val next = LinkedHashSet<String>(existing.size + 1)
         next.addAll(existing)
         next.remove(runId)
@@ -767,10 +897,12 @@ object AgentStreamReducer {
         state: AgentSessionState,
         catalog: AgentCatalog,
         preferredAddedRoot: String? = null,
+        persistedSession: AgentPersistedSession? = null,
     ): AgentSessionState = reduceCatalog(
         state = state,
         message = AgentMessage(type = Wire.AGENT_MSG_CATALOG, catalog = catalog),
         preferredAddedRoot = preferredAddedRoot,
+        persistedSession = persistedSession,
     )
 
     internal fun sortHistoryPinnedFirst(items: List<AgentHistoryItem>): List<AgentHistoryItem> =
@@ -780,11 +912,48 @@ object AgentStreamReducer {
         state: AgentSessionState,
         message: AgentMessage,
         preferredAddedRoot: String?,
+        persistedSession: AgentPersistedSession? = null,
     ): AgentSessionState {
         val catalog = message.catalog ?: return state
         val agents = catalog.agents
+        val roots = catalog.allowedRoots
+        val activeHostTasks = catalog.activeTasks.filter {
+            AgentBackgroundReattach.isActiveTaskStatus(it.status) &&
+                !it.crewRole.equals("worker", ignoreCase = true)
+        }
+
+        val isFreshOpen = !state.catalogLoaded &&
+            state.messages.isEmpty() &&
+            state.activeRunId.isNullOrBlank() &&
+            state.activeTaskId.isBlank()
+
+        val freshAutoResumeTask: AgentTaskSummary? = if (isFreshOpen && catalog.supportsTasks && activeHostTasks.isNotEmpty()) {
+            val prefConv = state.conversationId.trim().ifEmpty { persistedSession?.conversationId?.trim().orEmpty() }
+            val prefCwd = state.selectedCwd.trim().ifEmpty { persistedSession?.cwd?.trim().orEmpty() }
+            val prefAgent = state.selectedAgentId.trim().ifEmpty { persistedSession?.agentId?.trim().orEmpty() }
+            val sortedActive = AgentCockpitReducer.sortTasks(activeHostTasks).filter { task ->
+                val agentOk = task.agentId.isBlank() || agents.any { it.id == task.agentId && it.isSelectable }
+                val cwdOk = roots.isEmpty() || task.cwd.isBlank() || isPathWithinAnyRoot(task.cwd, roots)
+                agentOk && cwdOk
+            }
+            sortedActive.firstOrNull { prefConv.isNotEmpty() && it.conversationId.trim() == prefConv }
+                ?: sortedActive.firstOrNull {
+                    prefCwd.isNotEmpty() && pathsEqual(it.cwd, prefCwd) &&
+                        (prefAgent.isEmpty() || it.agentId.equals(prefAgent, ignoreCase = true))
+                }
+                ?: sortedActive.firstOrNull()
+        } else {
+            null
+        }
+
+        val effectivePrevAgentId = when {
+            freshAutoResumeTask?.agentId?.isNotBlank() == true -> freshAutoResumeTask.agentId
+            state.selectedAgentId.isNotBlank() -> state.selectedAgentId
+            isFreshOpen && !persistedSession?.agentId.isNullOrBlank() -> persistedSession!!.agentId.trim()
+            else -> ""
+        }
         val prevAgentId = state.selectedAgentId
-        val chosenAgent = agents.firstOrNull { it.id == prevAgentId && it.isSelectable }
+        val chosenAgent = agents.firstOrNull { it.id == effectivePrevAgentId && it.isSelectable }
             ?: agents.firstOrNull { it.id == catalog.defaultAgentId && it.isSelectable }
             ?: agents.firstOrNull { it.isSelectable }
             ?: agents.firstOrNull { it.id == prevAgentId }
@@ -793,17 +962,24 @@ object AgentStreamReducer {
         val nextAgentId = chosenAgent?.id.orEmpty()
         val agentChanged = prevAgentId.isNotBlank() && nextAgentId != prevAgentId
 
-        val roots = catalog.allowedRoots
         val matchedAdded = matchAuthorizedRoot(
             prevRoots = state.allowedRoots,
             nextRoots = roots,
             requestedPath = preferredAddedRoot,
         ).orEmpty()
+        val preferredFreshCwd = when {
+            freshAutoResumeTask?.cwd?.isNotBlank() == true -> freshAutoResumeTask.cwd.trim()
+            isFreshOpen && state.selectedCwd.isBlank() && !persistedSession?.cwd.isNullOrBlank() ->
+                persistedSession!!.cwd.trim()
+            else -> ""
+        }
         val nextCwd = when {
             roots.isEmpty() -> ""
             matchedAdded.isNotEmpty() -> matchedAdded
             state.selectedCwd.isNotBlank() && isPathWithinAnyRoot(state.selectedCwd, roots) ->
                 state.selectedCwd
+            preferredFreshCwd.isNotEmpty() && isPathWithinAnyRoot(preferredFreshCwd, roots) ->
+                preferredFreshCwd
             catalog.defaultCwd.isNotBlank() && isPathWithinAnyRoot(catalog.defaultCwd, roots) ->
                 catalog.defaultCwd
             else -> roots.firstOrNull().orEmpty()
@@ -836,13 +1012,128 @@ object AgentStreamReducer {
         } else {
             normalizeApprovalPolicy(catalog.defaultApprovalPolicy)
         }
-        val mergedTasks = if (catalog.activeTasks.isNotEmpty()) {
-            AgentCockpitReducer.sortTasks(catalog.activeTasks)
+        val mergedTasks = if (catalog.activeTasks.isNotEmpty() || catalog.supportsTasks) {
+            val activeIds = catalog.activeTasks.map { it.taskId }.toSet()
+            val retainedTerminals = state.tasks.filter {
+                it.taskId !in activeIds && AgentBackgroundReattach.isTerminalTaskStatus(it.status)
+            }
+            AgentCockpitReducer.sortTasks(catalog.activeTasks + retainedTerminals)
         } else {
             state.tasks
         }
         val mergedHistory = sortHistoryPinnedFirst(mergeCatalogHistory(catalog.recentSessions, state.history))
-        return state.copy(
+
+        var nextConversationId = when {
+            agentChanged || cwdChanged -> ""
+            freshAutoResumeTask != null -> freshAutoResumeTask.conversationId.trim()
+            state.conversationId.isNotBlank() -> state.conversationId
+            isFreshOpen && !persistedSession?.conversationId.isNullOrBlank() -> {
+                val pAgentOk = persistedSession!!.agentId.isBlank() || persistedSession.agentId.equals(nextAgentId, ignoreCase = true)
+                val pCwdOk = persistedSession.cwd.isBlank() || pathsEqual(persistedSession.cwd, nextCwd)
+                if (pAgentOk && pCwdOk) persistedSession.conversationId.trim() else ""
+            }
+            else -> ""
+        }
+
+        val prevTask = state.activeTaskId.trim()
+        val prevRun = state.activeRunId?.trim().orEmpty()
+        val hadActiveForeground = prevTask.isNotEmpty() || prevRun.isNotEmpty()
+        var nextActiveTaskId = state.activeTaskId
+        var nextActiveRunId = state.activeRunId
+        var nextLastTaskSeq = state.lastTaskSeq
+        var nextAwaitingReplay = state.awaitingReattachReplay
+        var nextMessages = state.messages
+        var nextDetached = state.detachedRuns
+        var nextUnread = state.unreadDoneConversationIds
+        var nextStatus = state.status
+
+        if (hadActiveForeground && catalog.supportsTasks) {
+            val stillActive = activeHostTasks.firstOrNull { t ->
+                (prevTask.isNotEmpty() && (t.taskId == prevTask || t.runId == prevTask)) ||
+                    (prevRun.isNotEmpty() && (t.runId == prevRun || t.taskId == prevRun)) ||
+                    (nextConversationId.isNotEmpty() && t.conversationId.trim() == nextConversationId)
+            }
+            if (stillActive != null) {
+                nextActiveTaskId = stillActive.taskId
+                nextActiveRunId = stillActive.runId.ifBlank { stillActive.taskId }
+                if (nextConversationId.isEmpty() && stillActive.conversationId.isNotBlank()) {
+                    nextConversationId = stillActive.conversationId.trim()
+                }
+            } else {
+                // Active task finished while controller was disconnected!
+                nextActiveTaskId = ""
+                nextActiveRunId = null
+                nextAwaitingReplay = false
+                nextStatus = ""
+                nextDetached = AgentBackgroundReattach.removeDetachedRun(nextDetached, prevRun.ifEmpty { null }, prevTask.ifEmpty { null })
+                nextMessages = nextMessages.map { msg ->
+                    if (msg.streaming) {
+                        msg.copy(
+                            streaming = false,
+                            activePhase = "",
+                            statusText = "",
+                            tools = msg.tools.map { t ->
+                                if (t.status == AgentToolStatus.RUNNING) t.copy(status = AgentToolStatus.DONE) else t
+                            },
+                        )
+                    } else {
+                        msg
+                    }
+                }
+            }
+        } else if (freshAutoResumeTask != null) {
+            val targetRun = freshAutoResumeTask.runId.ifBlank { freshAutoResumeTask.taskId }
+            nextActiveTaskId = freshAutoResumeTask.taskId
+            nextActiveRunId = targetRun
+            nextLastTaskSeq = 0L
+            nextAwaitingReplay = true
+            nextMessages = AgentBackgroundReattach.hydrateActiveTaskTurn(
+                priorMessages = emptyList(),
+                existingActiveTurn = emptyList(),
+                targetRun = targetRun,
+                agentId = nextAgentId,
+                agentName = chosenAgent?.name?.ifBlank { nextAgentId } ?: nextAgentId,
+                taskTitle = freshAutoResumeTask.title,
+                taskCreatedAtSec = freshAutoResumeTask.createdAt,
+                pendingApproval = freshAutoResumeTask.pendingApproval,
+                pendingQuestion = freshAutoResumeTask.pendingQuestion,
+                detached = null,
+            )
+        } else if (catalog.supportsTasks && nextConversationId.isNotEmpty() && nextActiveTaskId.isBlank()) {
+            val matchedByConv = AgentBackgroundReattach.findActiveTaskForConversation(
+                tasks = activeHostTasks,
+                agentId = nextAgentId,
+                conversationId = nextConversationId,
+            )
+            if (matchedByConv != null) {
+                val targetRun = matchedByConv.runId.ifBlank { matchedByConv.taskId }
+                nextActiveTaskId = matchedByConv.taskId
+                nextActiveRunId = targetRun
+                nextLastTaskSeq = 0L
+                nextAwaitingReplay = true
+            }
+        }
+
+        if (catalog.supportsTasks && nextDetached.isNotEmpty()) {
+            for (det in nextDetached.values.toList()) {
+                val activeOnHost = activeHostTasks.any { t ->
+                    t.taskId == det.taskId || t.runId == det.runId ||
+                        (det.conversationId.isNotBlank() && t.conversationId.trim() == det.conversationId.trim())
+                }
+                if (!activeOnHost) {
+                    val cid = det.conversationId.trim()
+                    if (cid.isNotEmpty() && cid != nextConversationId) {
+                        nextUnread = nextUnread + cid
+                    }
+                    nextDetached = AgentBackgroundReattach.removeDetachedRun(nextDetached, det.runId, det.taskId)
+                }
+            }
+        }
+        if (nextConversationId.isNotEmpty()) {
+            nextUnread = nextUnread - nextConversationId
+        }
+
+        val updated = state.copy(
             catalogLoaded = true,
             catalogLoading = false,
             catalogError = null,
@@ -861,7 +1152,15 @@ object AgentStreamReducer {
             selectedCwd = nextCwd,
             browsingDir = nextBrowsingDir,
             selectedMode = nextMode,
-            conversationId = if (agentChanged || cwdChanged) "" else state.conversationId,
+            conversationId = nextConversationId,
+            messages = nextMessages,
+            activeRunId = nextActiveRunId,
+            activeTaskId = nextActiveTaskId,
+            lastTaskSeq = nextLastTaskSeq,
+            awaitingReattachReplay = nextAwaitingReplay,
+            detachedRuns = nextDetached,
+            unreadDoneConversationIds = nextUnread,
+            status = nextStatus,
             pendingAttachments = if (cwdChanged || roots.isEmpty()) emptyList() else state.pendingAttachments,
             queuedPrompts = if (agentChanged || cwdChanged || roots.isEmpty()) emptyList() else state.queuedPrompts,
             pendingSteerPrompt = if (agentChanged || cwdChanged || roots.isEmpty()) "" else state.pendingSteerPrompt,
@@ -872,6 +1171,7 @@ object AgentStreamReducer {
             tasks = mergedTasks,
             error = null,
         )
+        return AgentCrewReducer.applyCatalogCrews(updated, catalog)
     }
 
     private fun reduceUploadAck(
@@ -909,13 +1209,86 @@ object AgentStreamReducer {
     ): AgentSessionState {
         val event = message.event ?: return state
         val incomingRunId = message.runId?.takeIf { it.isNotBlank() }
-        if (incomingRunId != null && incomingRunId in state.discardedRunIds) {
+        val isReplay = message.replay == true
+        val eventKind = event.kind.trim().lowercase()
+        val crewCoordTaskId = state.activeCrew?.coordinatorTaskId?.takeIf { it.isNotBlank() }
+        val matchesCrewCoordinator = crewCoordTaskId != null &&
+            (incomingRunId == crewCoordTaskId || message.taskId == crewCoordTaskId)
+        val matchesReplayTask = isReplay && (
+            (!message.taskId.isNullOrBlank() && message.taskId == state.activeTaskId) ||
+                (incomingRunId != null && state.activeRunId != null && incomingRunId == state.activeRunId)
+            )
+        val incomingTaskId = message.taskId?.takeIf { it.isNotBlank() }
+        val isBackgroundOrDiscarded = !isReplay && (
+            (incomingRunId != null && incomingRunId in state.discardedRunIds) ||
+                (incomingRunId == null && incomingTaskId != null && incomingTaskId in state.discardedRunIds) ||
+                (incomingRunId != null && state.activeRunId != null && incomingRunId != state.activeRunId && !matchesCrewCoordinator) ||
+                (incomingRunId == null && incomingTaskId != null && state.activeTaskId.isNotBlank() && incomingTaskId != state.activeTaskId && !matchesCrewCoordinator) ||
+                (state.activeRunId == null && !matchesCrewCoordinator && (incomingTaskId == null || incomingTaskId != state.activeTaskId))
+            )
+        if (isBackgroundOrDiscarded) {
+            val detached = AgentBackgroundReattach.findDetachedRun(state.detachedRuns, incomingRunId, incomingTaskId)
+            val matchedTask = state.tasks.firstOrNull { t ->
+                (incomingTaskId != null && (t.taskId == incomingTaskId || t.runId == incomingTaskId)) ||
+                    (incomingRunId != null && (t.runId == incomingRunId || t.taskId == incomingRunId))
+            }
+            val bgConv = event.conversationId.takeIf { it.isNotBlank() }
+                ?: message.conversationId?.takeIf { it.isNotBlank() }
+                .orEmpty()
+            var next = state
+            if ((detached != null || matchedTask != null) &&
+                (eventKind == Wire.AGENT_EVENT_SESSION_INIT || eventKind == Wire.AGENT_EVENT_TURN_DONE) &&
+                bgConv.isNotEmpty()
+            ) {
+                next = AgentBackgroundReattach.onBackgroundConversationDiscovered(
+                    state = next,
+                    runId = incomingRunId,
+                    taskId = incomingTaskId,
+                    agentId = message.agentId ?: detached?.agentId ?: matchedTask?.agentId,
+                    cwd = detached?.cwd?.ifBlank { matchedTask?.cwd.orEmpty() } ?: matchedTask?.cwd,
+                    conversationId = bgConv,
+                    titleHint = detached?.prompt?.ifBlank { matchedTask?.title.orEmpty() } ?: matchedTask?.title.orEmpty(),
+                )
+            }
+            if (eventKind == Wire.AGENT_EVENT_TURN_DONE) {
+                val isCancelled = event.status.trim().equals("cancelled", ignoreCase = true)
+                val terminalStatus = when {
+                    isCancelled -> Wire.AGENT_TASK_STATUS_CANCELLED
+                    event.exitCode != 0 || event.error.isNotBlank() -> Wire.AGENT_TASK_STATUS_ERROR
+                    else -> Wire.AGENT_TASK_STATUS_DONE
+                }
+                next = AgentBackgroundReattach.markTaskFinished(
+                    state = next,
+                    runId = incomingRunId,
+                    taskId = incomingTaskId,
+                    terminalStatus = terminalStatus,
+                    errorText = event.error,
+                    conversationId = bgConv,
+                )
+            } else if (eventKind == Wire.AGENT_EVENT_ERROR) {
+                val errText = event.error.ifBlank { event.text }.ifBlank { defaultErrorMessage }
+                next = AgentBackgroundReattach.markTaskFinished(
+                    state = next,
+                    runId = incomingRunId,
+                    taskId = incomingTaskId,
+                    terminalStatus = Wire.AGENT_TASK_STATUS_ERROR,
+                    errorText = errText,
+                    conversationId = bgConv,
+                )
+            }
+            return next
+        }
+        if (isReplay && !matchesReplayTask && !matchesCrewCoordinator) {
             return state
         }
-        if (incomingRunId != null && state.activeRunId != null && incomingRunId != state.activeRunId) {
+        val runId = if (matchesCrewCoordinator && state.activeRunId != null) {
+            state.activeRunId
+        } else {
+            incomingRunId ?: state.activeRunId ?: message.taskId?.takeIf { matchesReplayTask }
+        }
+        if (runId == null && !matchesCrewCoordinator) {
             return state
         }
-        val runId = incomingRunId ?: state.activeRunId
         val nextConvId = event.conversationId.takeIf { it.isNotBlank() }
             ?: message.conversationId?.takeIf { it.isNotBlank() }
             ?: state.conversationId
@@ -946,15 +1319,20 @@ object AgentStreamReducer {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
                         model = event.model.ifBlank { msg.model },
-                        statusText = event.status.ifBlank { msg.statusText },
+                        statusText = event.status.ifBlank { clearTransientStatus(msg.statusText) },
                         startedAtMs = if (msg.startedAtMs > 0L) msg.startedAtMs else System.currentTimeMillis(),
                         streaming = true,
                     )
                 }
                 state.copy(
                     conversationId = nextConvId,
+                    unreadDoneConversationIds = if (nextConvId.isNotBlank()) {
+                        state.unreadDoneConversationIds - nextConvId.trim()
+                    } else {
+                        state.unreadDoneConversationIds
+                    },
                     messages = updated,
-                    status = event.status.ifBlank { state.status },
+                    status = event.status.ifBlank { if (state.status == RECONNECTING_TASK_STATUS) "" else state.status },
                     activeTaskId = nextTaskId,
                     lastTaskSeq = nextTaskSeq,
                     error = null,
@@ -964,6 +1342,7 @@ object AgentStreamReducer {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
                     msg.copy(
                         thinking = appendCappedHead(msg.thinking, event.text, MAX_THINKING_BYTES),
+                        blocks = appendThinkingBlock(msg.blocks, event.text),
                         activePhase = "thinking",
                         statusText = clearTransientStatus(msg.statusText),
                         streaming = true,
@@ -973,19 +1352,18 @@ object AgentStreamReducer {
             }
             Wire.AGENT_EVENT_TEXT_DELTA -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
-                    msg.copy(
-                        text = appendCappedHead(msg.text, event.text, MAX_MESSAGE_TEXT_BYTES),
-                        activePhase = "text",
-                        statusText = clearTransientStatus(msg.statusText),
-                        streaming = true,
-                    )
+                    appendTextDeltaWithBreak(msg, event.text)
                 }
                 state.copy(conversationId = nextConvId, messages = updated, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
             }
             Wire.AGENT_EVENT_TOOL_START -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
+                    val nextTools = upsertToolStart(msg.tools, event)
+                    val targetToolId = event.toolId.ifBlank { nextTools.lastOrNull()?.id.orEmpty() }
                     msg.copy(
-                        tools = upsertToolStart(msg.tools, event),
+                        tools = nextTools,
+                        blocks = ensureToolBlock(msg.blocks, targetToolId),
+                        needTextBreak = if (msg.text.isNotEmpty()) true else msg.needTextBreak,
                         activePhase = "tool",
                         statusText = clearTransientStatus(msg.statusText),
                         streaming = true,
@@ -995,8 +1373,13 @@ object AgentStreamReducer {
             }
             Wire.AGENT_EVENT_TOOL_UPDATE -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
+                    val prevCount = msg.tools.size
+                    val nextTools = updateToolProgress(msg.tools, event)
+                    val addedTool = if (nextTools.size > prevCount) nextTools.lastOrNull() else null
                     msg.copy(
-                        tools = updateToolProgress(msg.tools, event),
+                        tools = nextTools,
+                        blocks = if (addedTool != null) ensureToolBlock(msg.blocks, addedTool.id) else msg.blocks,
+                        needTextBreak = if (addedTool != null && msg.text.isNotEmpty()) true else msg.needTextBreak,
                         activePhase = "tool",
                         streaming = true,
                     )
@@ -1005,9 +1388,13 @@ object AgentStreamReducer {
             }
             Wire.AGENT_EVENT_TOOL_END -> {
                 val updated = updateOrAppendAssistant(state.messages, runId, fallbackAgentId, fallbackAgentName) { msg ->
+                    val prevCount = msg.tools.size
                     val finished = finishTool(msg.tools, event)
+                    val addedTool = if (finished.size > prevCount) finished.lastOrNull() else null
                     msg.copy(
                         tools = finished,
+                        blocks = if (addedTool != null) ensureToolBlock(msg.blocks, addedTool.id) else msg.blocks,
+                        needTextBreak = if (addedTool != null && msg.text.isNotEmpty()) true else msg.needTextBreak,
                         activePhase = if (finished.any { it.status == AgentToolStatus.RUNNING }) "tool" else "",
                         streaming = true,
                     )
@@ -1037,6 +1424,8 @@ object AgentStreamReducer {
                     val nextApprovals = if (req != null) upsertApprovalList(msg.approvals, req) else msg.approvals
                     msg.copy(
                         approvals = nextApprovals,
+                        blocks = if (req != null) ensureApprovalBlock(msg.blocks, req.id) else msg.blocks,
+                        needTextBreak = if (req != null && msg.text.isNotEmpty()) true else msg.needTextBreak,
                         pendingApproval = req ?: msg.pendingApproval,
                         statusText = req?.title?.ifBlank { event.status } ?: event.status,
                         streaming = true,
@@ -1080,6 +1469,8 @@ object AgentStreamReducer {
                     val nextQuestions = if (req != null) upsertQuestionList(msg.questions, req) else msg.questions
                     msg.copy(
                         questions = nextQuestions,
+                        blocks = if (req != null) ensureQuestionBlock(msg.blocks, req.id) else msg.blocks,
+                        needTextBreak = if (req != null && msg.text.isNotEmpty()) true else msg.needTextBreak,
                         pendingQuestion = req ?: msg.pendingQuestion,
                         statusText = req?.title?.ifBlank { event.status } ?: event.status,
                         streaming = true,
@@ -1129,12 +1520,22 @@ object AgentStreamReducer {
                             tool
                         }
                     }
+                    val finalText = if (msg.text.isEmpty() && event.text.isNotEmpty()) {
+                        appendCappedHead("", event.text, MAX_MESSAGE_TEXT_BYTES)
+                    } else {
+                        msg.text
+                    }
+                    val finalBlocks = if (msg.text.isEmpty() && finalText.isNotEmpty() &&
+                        msg.blocks.none { it.kind == AgentMessageBlock.KIND_TEXT && it.text.isNotBlank() }
+                    ) {
+                        msg.blocks + AgentMessageBlock(kind = AgentMessageBlock.KIND_TEXT, text = finalText)
+                    } else {
+                        msg.blocks
+                    }
                     msg.copy(
-                        text = if (msg.text.isEmpty() && event.text.isNotEmpty()) {
-                            appendCappedHead("", event.text, MAX_MESSAGE_TEXT_BYTES)
-                        } else {
-                            msg.text
-                        },
+                        text = finalText,
+                        blocks = finalBlocks,
+                        needTextBreak = false,
                         model = event.model.ifBlank { msg.model },
                         tools = settledTools,
                         durationMs = if (event.durationMs > 0L) event.durationMs else msg.durationMs,
@@ -1165,7 +1566,12 @@ object AgentStreamReducer {
                 } else {
                     state.discardedRunIds
                 }
-                state.copy(
+                val terminalStatus = when {
+                    isCancelled -> Wire.AGENT_TASK_STATUS_CANCELLED
+                    failed -> Wire.AGENT_TASK_STATUS_ERROR
+                    else -> Wire.AGENT_TASK_STATUS_DONE
+                }
+                val baseDone = state.copy(
                     conversationId = nextConvId,
                     messages = updated,
                     activeRunId = nextActiveRun,
@@ -1173,6 +1579,14 @@ object AgentStreamReducer {
                     lastTaskSeq = nextTaskSeq,
                     discardedRunIds = nextDiscarded,
                     status = "",
+                )
+                AgentBackgroundReattach.markTaskFinished(
+                    state = baseDone,
+                    runId = runId,
+                    taskId = nextTaskId.ifBlank { null },
+                    terminalStatus = terminalStatus,
+                    errorText = turnError.orEmpty(),
+                    conversationId = nextConvId,
                 )
             }
             Wire.AGENT_EVENT_ERROR -> {
@@ -1187,6 +1601,8 @@ object AgentStreamReducer {
                     }
                     msg.copy(
                         tools = settledTools,
+                        pendingApproval = null,
+                        pendingQuestion = null,
                         error = errText.ifBlank { msg.error },
                         activePhase = "",
                         statusText = "",
@@ -1203,7 +1619,7 @@ object AgentStreamReducer {
                 } else {
                     state.discardedRunIds
                 }
-                state.copy(
+                val baseErr = state.copy(
                     conversationId = nextConvId,
                     messages = updated,
                     activeRunId = nextActiveRun,
@@ -1211,6 +1627,14 @@ object AgentStreamReducer {
                     lastTaskSeq = nextTaskSeq,
                     discardedRunIds = nextDiscarded,
                     status = "",
+                )
+                AgentBackgroundReattach.markTaskFinished(
+                    state = baseErr,
+                    runId = runId,
+                    taskId = nextTaskId.ifBlank { null },
+                    terminalStatus = Wire.AGENT_TASK_STATUS_ERROR,
+                    errorText = errText,
+                    conversationId = nextConvId,
                 )
             }
             else -> state.copy(conversationId = nextConvId, activeTaskId = nextTaskId, lastTaskSeq = nextTaskSeq)
@@ -1228,6 +1652,19 @@ object AgentStreamReducer {
     ): AgentSessionState {
         val incomingConv = message.conversationId?.trim().orEmpty()
         val isRefresh = message.refresh == true
+        val hasHistMessages = state.messages.any { parseHistMessageIndex(it.id) != null || it.id == "hist-live" }
+        val reattachingRunId = if (!isRefresh) state.activeRunId?.takeIf { it.isNotBlank() } else null
+        val matchesSameActiveConv = !isRefresh &&
+            reattachingRunId == null &&
+            incomingConv.isNotEmpty() &&
+            state.conversationId.isNotEmpty() &&
+            incomingConv == state.conversationId
+        val trailingSettledTaskTurn = if (matchesSameActiveConv) {
+            state.messages.takeLastWhile { !it.runId.isNullOrBlank() }
+        } else {
+            emptyList()
+        }
+        val hasSettledTaskTurn = trailingSettledTaskTurn.isNotEmpty()
         if (isRefresh) {
             if (incomingConv.isEmpty() || state.conversationId.isEmpty() || incomingConv != state.conversationId || state.isRunning) {
                 return state
@@ -1239,7 +1676,10 @@ object AgentStreamReducer {
             if (incomingConv.isNotEmpty() && state.conversationId.isEmpty()) {
                 return state
             }
-            if (state.messages.isNotEmpty() || state.isRunning) {
+            if (reattachingRunId == null && state.messages.isNotEmpty() && !matchesSameActiveConv) {
+                return state
+            }
+            if (reattachingRunId != null && state.messages.any { it.runId != reattachingRunId }) {
                 return state
             }
         }
@@ -1266,8 +1706,6 @@ object AgentStreamReducer {
             } else {
                 AgentMessageRole.ASSISTANT
             }
-            val text = hm.text.trim()
-            val thinking = hm.thinking.trim()
             val isStreaming = role == AgentMessageRole.ASSISTANT && (hm.inProgress || (convInProgress && idx == lastAssistantIdx))
             val toolBaseOffset = maxOf(0, hm.totalTools - hm.tools.size)
             val tools = if (role == AgentMessageRole.ASSISTANT) {
@@ -1277,8 +1715,11 @@ object AgentStreamReducer {
                         "running" -> AgentToolStatus.RUNNING
                         else -> AgentToolStatus.DONE
                     }
+                    val resolvedId = t.id.trim().ifBlank {
+                        if (hm.totalTools > 0) "ht-$absNum-${toolBaseOffset + tIdx + 1}" else "ht-${tIdx + 1}"
+                    }
                     AgentToolCard(
-                        id = "ht-$absNum-${toolBaseOffset + tIdx + 1}",
+                        id = resolvedId,
                         name = t.name.trim().ifEmpty { "tool" },
                         summary = t.summary.trim(),
                         output = t.output.trim(),
@@ -1288,7 +1729,25 @@ object AgentStreamReducer {
             } else {
                 emptyList()
             }
-            if (text.isEmpty() && thinking.isEmpty() && tools.isEmpty() && !isStreaming) {
+            val blocks = if (role == AgentMessageRole.ASSISTANT) {
+                convertHistoryBlocks(
+                    rawBlocks = hm.blocks,
+                    thinking = hm.thinking.trim(),
+                    text = hm.text.trim(),
+                    tools = tools,
+                )
+            } else {
+                emptyList()
+            }
+            val text = hm.text.trim().ifEmpty {
+                blocks.filter { it.kind == AgentMessageBlock.KIND_TEXT && it.text.isNotBlank() }
+                    .joinToString("\n\n") { it.text.trim() }
+            }
+            val thinking = hm.thinking.trim().ifEmpty {
+                blocks.filter { it.kind == AgentMessageBlock.KIND_THINKING && it.text.isNotBlank() }
+                    .joinToString("\n\n") { it.text.trim() }
+            }
+            if (text.isEmpty() && thinking.isEmpty() && tools.isEmpty() && blocks.isEmpty() && !isStreaming) {
                 return@mapIndexedNotNull null
             }
             val msgId = "hist-$absNum"
@@ -1309,6 +1768,7 @@ object AgentStreamReducer {
                 text = text,
                 thinking = thinking,
                 tools = tools,
+                blocks = blocks,
                 model = hm.model.trim(),
                 streaming = isStreaming,
                 startedAtMs = startedAtMs,
@@ -1324,7 +1784,40 @@ object AgentStreamReducer {
                 startedAtMs = prevStartedById["hist-live"]?.takeIf { it > 0L } ?: System.currentTimeMillis(),
             )
         }
-        val merged = if (isRefresh && msgBaseOffset > 0) {
+        if (reattachingRunId != null) {
+            val settledHist = AgentBackgroundReattach.stripTrailingPartialHistoryAssistant(
+                messages = restored,
+                stripTrailingStreamingAssistant = true,
+            )
+            val activeTurnMsgs = state.messages.filter { it.runId == reattachingRunId }
+            val matchedTask = state.tasks.firstOrNull {
+                it.taskId == state.activeTaskId || it.runId == reattachingRunId || it.taskId == reattachingRunId
+            }
+            val detached = AgentBackgroundReattach.findDetachedRun(state.detachedRuns, reattachingRunId, state.activeTaskId)
+            val mergedReattached = AgentBackgroundReattach.hydrateActiveTaskTurn(
+                priorMessages = settledHist,
+                existingActiveTurn = activeTurnMsgs,
+                targetRun = reattachingRunId,
+                agentId = fallbackAgentId,
+                agentName = fallbackAgentName,
+                taskTitle = matchedTask?.title.orEmpty(),
+                taskCreatedAtSec = matchedTask?.createdAt ?: 0L,
+                pendingApproval = matchedTask?.pendingApproval,
+                pendingQuestion = matchedTask?.pendingQuestion,
+                detached = detached,
+            )
+            return state.copy(
+                messages = mergedReattached,
+                externalInProgress = false,
+                error = null,
+            )
+        }
+        val merged = if (hasSettledTaskTurn) {
+            AgentBackgroundReattach.mergeFinishedTurnWithDiskHistory(
+                restored = restored,
+                existingMessages = trailingSettledTaskTurn,
+            )
+        } else if ((isRefresh || hasHistMessages) && msgBaseOffset > 0) {
             val retainedPrefix = state.messages.mapNotNull { old ->
                 val k = parseHistMessageIndex(old.id) ?: return@mapNotNull null
                 if (k > msgBaseOffset) return@mapNotNull null
@@ -1409,14 +1902,53 @@ object AgentStreamReducer {
         errorMatch: AgentErrorMatch?,
     ): AgentSessionState {
         val incomingRunId = message.runId?.takeIf { it.isNotBlank() }
-        if (incomingRunId != null && incomingRunId in state.discardedRunIds) {
-            return state
-        }
+        val incomingTaskId = message.taskId?.takeIf { it.isNotBlank() }
         val errText = resolveErrorCode(message.errorCode)?.takeIf { it.isNotBlank() }
             ?: message.error?.takeIf { it.isNotBlank() }
             ?: message.errorCode?.takeIf { it.isNotBlank() }
             ?: defaultErrorMessage
         val resolvedErr = errText.ifBlank { state.error }
+        val isTaskNotFound = message.errorCode.equals("task_not_found", ignoreCase = true)
+        if (isTaskNotFound) {
+            val matchesReattachOrActive = state.awaitingReattachReplay ||
+                (errorMatch?.matchesTaskSubscribe == true) ||
+                (incomingTaskId != null && (incomingTaskId == state.activeTaskId || incomingTaskId == state.activeRunId)) ||
+                (incomingRunId != null && (incomingRunId == state.activeTaskId || incomingRunId == state.activeRunId)) ||
+                (incomingRunId == null && incomingTaskId == null && state.activeTaskId.isNotBlank())
+            if (matchesReattachOrActive) {
+                return AgentBackgroundReattach.recoverFromTaskNotFound(
+                    state = state,
+                    runId = incomingRunId,
+                    taskId = incomingTaskId,
+                    resolvedError = resolvedErr,
+                )
+            }
+            if (incomingRunId != null || incomingTaskId != null) {
+                val nextDetached = AgentBackgroundReattach.removeDetachedRun(state.detachedRuns, incomingRunId, incomingTaskId)
+                val nextTasks = state.tasks.filterNot { t ->
+                    (incomingTaskId != null && (t.taskId == incomingTaskId || t.runId == incomingTaskId)) ||
+                        (incomingRunId != null && (t.runId == incomingRunId || t.taskId == incomingRunId))
+                }
+                if (incomingRunId != null && incomingRunId in state.discardedRunIds) {
+                    return state.copy(detachedRuns = nextDetached, tasks = nextTasks)
+                }
+            }
+        }
+        if (incomingRunId != null && incomingRunId in state.discardedRunIds) {
+            val hasBgEntry = AgentBackgroundReattach.findDetachedRun(state.detachedRuns, incomingRunId, incomingTaskId) != null ||
+                state.tasks.any { it.runId == incomingRunId || it.taskId == incomingRunId }
+            return if (hasBgEntry) {
+                AgentBackgroundReattach.markTaskFinished(
+                    state = state,
+                    runId = incomingRunId,
+                    taskId = incomingTaskId,
+                    terminalStatus = Wire.AGENT_TASK_STATUS_ERROR,
+                    errorText = errText,
+                )
+            } else {
+                state
+            }
+        }
         if (incomingRunId != null && state.arenaEntries.any { it.runId == incomingRunId || it.taskId == incomingRunId }) {
             return state.copy(
                 arenaEntries = state.arenaEntries.map { entry ->
@@ -1451,12 +1983,19 @@ object AgentStreamReducer {
                     },
                 )
             }
-            return state.copy(
+            val baseErr = state.copy(
                 messages = updatedMessages,
                 activeRunId = null,
                 discardedRunIds = recordDiscardedRun(state.discardedRunIds, incomingRunId!!),
                 status = "",
                 error = resolvedErr,
+            )
+            return AgentBackgroundReattach.markTaskFinished(
+                state = baseErr,
+                runId = incomingRunId,
+                taskId = incomingTaskId ?: state.activeTaskId.takeIf { it.isNotBlank() },
+                terminalStatus = Wire.AGENT_TASK_STATUS_ERROR,
+                errorText = errText,
             )
         }
         val incomingUploadId = message.uploadId?.takeIf { it.isNotBlank() }
@@ -1567,7 +2106,154 @@ object AgentStreamReducer {
 
     private fun clearTransientStatus(cur: String): String {
         val norm = cur.trim().lowercase()
-        return if (norm == "running" || norm == "running…" || norm == "thinking…" || norm == "planning…") "" else cur
+        return if (norm == "running" || norm == "running…" || norm == "thinking…" || norm == "planning…" || cur == RECONNECTING_TASK_STATUS) "" else cur
+    }
+
+    private fun appendThinkingBlock(
+        blocks: List<AgentMessageBlock>,
+        delta: String,
+    ): List<AgentMessageBlock> {
+        if (delta.isEmpty()) return blocks
+        val last = blocks.lastOrNull()
+        if (last != null && last.kind == AgentMessageBlock.KIND_THINKING) {
+            val mutable = blocks.toMutableList()
+            mutable[mutable.lastIndex] = last.copy(
+                text = appendCappedHead(last.text, delta, MAX_THINKING_BYTES),
+            )
+            return mutable
+        }
+        return blocks + AgentMessageBlock(
+            kind = AgentMessageBlock.KIND_THINKING,
+            text = appendCappedHead("", delta, MAX_THINKING_BYTES),
+        )
+    }
+
+    private fun appendTextDeltaWithBreak(
+        msg: AgentChatMessage,
+        delta: String,
+    ): AgentChatMessage {
+        if (delta.isEmpty()) {
+            return msg.copy(
+                activePhase = "text",
+                statusText = clearTransientStatus(msg.statusText),
+                streaming = true,
+            )
+        }
+        val insertParagraphBreak = msg.needTextBreak &&
+            msg.text.isNotEmpty() &&
+            !msg.text.endsWith("\n") &&
+            !delta.startsWith("\n")
+        val nextText = appendCappedHead(
+            msg.text,
+            if (insertParagraphBreak) "\n\n$delta" else delta,
+            MAX_MESSAGE_TEXT_BYTES,
+        )
+        val last = msg.blocks.lastOrNull()
+        val nextBlocks = if (!msg.needTextBreak && last != null && last.kind == AgentMessageBlock.KIND_TEXT) {
+            val mutable = msg.blocks.toMutableList()
+            mutable[mutable.lastIndex] = last.copy(
+                text = appendCappedHead(last.text, delta, MAX_MESSAGE_TEXT_BYTES),
+            )
+            mutable
+        } else {
+            msg.blocks + AgentMessageBlock(
+                kind = AgentMessageBlock.KIND_TEXT,
+                text = appendCappedHead("", delta, MAX_MESSAGE_TEXT_BYTES),
+            )
+        }
+        return msg.copy(
+            text = nextText,
+            blocks = nextBlocks,
+            needTextBreak = false,
+            activePhase = "text",
+            statusText = clearTransientStatus(msg.statusText),
+            streaming = true,
+        )
+    }
+
+    private fun ensureToolBlock(
+        blocks: List<AgentMessageBlock>,
+        toolId: String,
+    ): List<AgentMessageBlock> {
+        val clean = toolId.trim()
+        if (clean.isEmpty() || blocks.any { it.kind == AgentMessageBlock.KIND_TOOL && it.toolId == clean }) {
+            return blocks
+        }
+        return blocks + AgentMessageBlock(kind = AgentMessageBlock.KIND_TOOL, toolId = clean)
+    }
+
+    private fun ensureApprovalBlock(
+        blocks: List<AgentMessageBlock>,
+        approvalId: String,
+    ): List<AgentMessageBlock> {
+        val clean = approvalId.trim()
+        if (clean.isEmpty() || blocks.any { it.kind == AgentMessageBlock.KIND_APPROVAL && it.approvalId == clean }) {
+            return blocks
+        }
+        return blocks + AgentMessageBlock(kind = AgentMessageBlock.KIND_APPROVAL, approvalId = clean)
+    }
+
+    private fun ensureQuestionBlock(
+        blocks: List<AgentMessageBlock>,
+        questionId: String,
+    ): List<AgentMessageBlock> {
+        val clean = questionId.trim()
+        if (clean.isEmpty() || blocks.any { it.kind == AgentMessageBlock.KIND_QUESTION && it.questionId == clean }) {
+            return blocks
+        }
+        return blocks + AgentMessageBlock(kind = AgentMessageBlock.KIND_QUESTION, questionId = clean)
+    }
+
+    private fun convertHistoryBlocks(
+        rawBlocks: List<top.syngnat.deskpeer.core.model.AgentHistoryBlock>,
+        thinking: String,
+        text: String,
+        tools: List<AgentToolCard>,
+    ): List<AgentMessageBlock> {
+        if (rawBlocks.isEmpty()) {
+            val fallback = ArrayList<AgentMessageBlock>(tools.size + 2)
+            if (thinking.isNotEmpty()) {
+                fallback += AgentMessageBlock(kind = AgentMessageBlock.KIND_THINKING, text = thinking)
+            }
+            tools.forEach { tc ->
+                fallback += AgentMessageBlock(kind = AgentMessageBlock.KIND_TOOL, toolId = tc.id)
+            }
+            if (text.isNotEmpty()) {
+                fallback += AgentMessageBlock(kind = AgentMessageBlock.KIND_TEXT, text = text)
+            }
+            return fallback
+        }
+        val toolIds = tools.map { it.id }.toSet()
+        val out = ArrayList<AgentMessageBlock>(rawBlocks.size)
+        for (hb in rawBlocks) {
+            when (hb.kind.trim().lowercase()) {
+                AgentMessageBlock.KIND_THINKING -> {
+                    if (hb.text.isNotBlank()) {
+                        out += AgentMessageBlock(kind = AgentMessageBlock.KIND_THINKING, text = hb.text.trim())
+                    }
+                }
+                AgentMessageBlock.KIND_TEXT -> {
+                    if (hb.text.isNotBlank()) {
+                        out += AgentMessageBlock(kind = AgentMessageBlock.KIND_TEXT, text = hb.text.trim())
+                    }
+                }
+                AgentMessageBlock.KIND_TOOL -> {
+                    val rawTid = hb.toolId.trim()
+                    val resolvedTid = when {
+                        rawTid in toolIds -> rawTid
+                        rawTid.startsWith("ht-") -> {
+                            val idx1 = rawTid.removePrefix("ht-").toIntOrNull()
+                            if (idx1 != null && idx1 - 1 in tools.indices) tools[idx1 - 1].id else rawTid
+                        }
+                        else -> rawTid
+                    }
+                    if (resolvedTid.isNotEmpty()) {
+                        out += AgentMessageBlock(kind = AgentMessageBlock.KIND_TOOL, toolId = resolvedTid)
+                    }
+                }
+            }
+        }
+        return out
     }
 
     private fun upsertToolStart(

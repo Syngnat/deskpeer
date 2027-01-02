@@ -33,10 +33,11 @@ type agentChatTool struct {
 	status      string // "running", "success", "error"
 	expanded    bool
 	userToggled bool
+	fullOutput  bool
 }
 
 type agentMessageBlock struct {
-	kind       string // "text", "tool", "approval", "question"
+	kind       string // "thinking", "text", "tool", "approval", "question"
 	text       string
 	toolID     string
 	approvalID string
@@ -44,13 +45,13 @@ type agentMessageBlock struct {
 }
 
 type agentChatMessage struct {
-	id               string
-	runID            string
-	role             string // "user", "assistant"
-	agentID          string
-	agentName        string
-	text             string
-	attachments      []uibridge.AgentAttachmentState
+	id                  string
+	runID               string
+	role                string // "user", "assistant"
+	agentID             string
+	agentName           string
+	text                string
+	attachments         []uibridge.AgentAttachmentState
 	thinking            string
 	thinkingExpanded    bool
 	thinkingUserToggled bool
@@ -58,27 +59,30 @@ type agentChatMessage struct {
 	toolsExpanded       bool
 	toolsUserToggled    bool
 	blocks              []agentMessageBlock
+	blockExpanded       map[string]bool
 	needTextBreak       bool
 	streaming           bool
 	activePhase         string // "starting", "thinking", "tool", "text"
 	startedAt           time.Time
 	cancelled           bool
 	model               string
-	statusText       string
-	errorText        string
-	durationMs       int64
-	inputTokens      int
-	outputTokens     int
-	checkpointID     string
-	changedFiles     int
-	additions        int
-	deletions        int
-	approval          *uibridge.AgentApprovalState
-	approvals         []*uibridge.AgentApprovalState
-	approvalsExpanded map[string]bool
-	questions         []*uibridge.AgentQuestionState
-	artifacts        []uibridge.AgentArtifactState
-	escalateHint     *uibridge.AgentEscalateHintState
+	statusText          string
+	errorText           string
+	durationMs          int64
+	inputTokens         int
+	outputTokens        int
+	checkpointID        string
+	changedFiles        int
+	additions           int
+	deletions           int
+	approval            *uibridge.AgentApprovalState
+	approvals           []*uibridge.AgentApprovalState
+	approvalsExpanded   map[string]bool
+	questions           []*uibridge.AgentQuestionState
+	artifacts           []uibridge.AgentArtifactState
+	escalateHint        *uibridge.AgentEscalateHintState
+	lastAppliedSeq      int64
+	awaitingReplay      bool
 }
 
 type sessionAgentState struct {
@@ -148,12 +152,25 @@ type sessionAgentState struct {
 	activeWorktreeBranch  string
 	discardedRuns         map[string]struct{}
 	discardedOrder        []string
+	backgroundRuns        map[string]*agentDetachedRun
+	backgroundOrder       []string
+	unreadDoneConvs       map[string]bool
 	draft                 string
+	composerIMEComposing  atomic.Bool
 	composerHandle        ui.Handle
 	composerFocusPending  bool
+	composerSyncPending   bool
 	statusBanner          string
 	errText               string
 	msgSeq                int
+
+	pendingReconnectResume bool
+	reconnectAttempt       int
+	reconnectTimer         *time.Timer
+	reconnectScheduled     atomic.Bool
+	everConnected          atomic.Bool
+	userClosing            atomic.Bool
+	reconnectingReplace    atomic.Bool
 
 	ptyScreen          *terminal.Screen
 	ptyInput           ptyInputEncoder
@@ -180,6 +197,7 @@ type sessionAgentState struct {
 	ptyResizeDelay     time.Duration
 
 	chatScroll            ui.ScrollState
+	chatScrollTracker     uibridge.AgentStickyScrollTracker
 	ptyScroll             ui.ScrollState
 	chatScrollSeq         uint64
 	chatScrollAppliedSeq  uint64
@@ -190,6 +208,7 @@ type sessionAgentState struct {
 	ptyScrollAppliedSeq   uint64
 
 	cockpit *agentCockpitState
+	crew    *agentCrewState
 
 	sendFn func(protocol.AgentMessage) error
 }
@@ -199,14 +218,18 @@ func newSessionAgentState() *sessionAgentState {
 		ptyScreen:             terminal.NewScreen(protocol.TerminalDefaultCols, protocol.TerminalDefaultRows),
 		ptyMouse:              terminalMouseController{downButton: -1},
 		discardedRuns:         make(map[string]struct{}),
+		backgroundRuns:        make(map[string]*agentDetachedRun),
+		unreadDoneConvs:       make(map[string]bool),
 		selectedModelByAgent:  make(map[string]string),
 		selectedEffortByAgent: make(map[string]string),
 		sidebarOpen:           true,
+		sidebarHideEmpty:      true,
 		archiveFilter:         "active",
 		overviewOpen:          true,
 		sidebarCollapsed:      make(map[string]bool),
 		sidebarShowAll:        make(map[string]bool),
 		cockpit:               newAgentCockpitState(),
+		crew:                  newAgentCrewState(),
 	}
 }
 
@@ -464,21 +487,8 @@ func (cs *controllerSession) handleAgentChannelClosed() {
 	}
 	as.ptyReady = false
 	as.ptyActiveRequestID = ""
-	if as.activeRunID != "" {
-		runID := as.activeRunID
-		as.discardRunLocked(runID)
-		if m := as.findMessageByRunLocked(runID); m != nil {
-			m.streaming = false
-			m.activePhase = ""
-			if m.errorText == "" {
-				m.errorText = tr("Agent channel is not open. Wait for the connection to recover or reconnect.")
-			}
-			settleRunningToolsLocked(m, "error")
-		}
-		as.activeRunID = ""
-		as.externalInProgress = false
-		as.statusBanner = ""
-		as.stopElapsedTickerLocked()
+	if !as.userClosing.Load() && (as.activeRunID != "" || as.everConnected.Load() || as.catalogLoaded) {
+		as.statusBanner = tr("Reconnecting to remote host — background task continues running…")
 	}
 	for _, att := range as.pendingAttachments {
 		if att.uploading {
@@ -508,6 +518,10 @@ func (cs *controllerSession) cleanupAgentTimers() {
 	if as.ptyResizeTimer != nil {
 		as.ptyResizeTimer.Stop()
 		as.ptyResizeTimer = nil
+	}
+	if as.userClosing.Load() && as.reconnectTimer != nil {
+		as.reconnectTimer.Stop()
+		as.reconnectTimer = nil
 	}
 	if as.cockpit != nil {
 		as.cockpit.clearConfirmLocked()
@@ -803,6 +817,7 @@ func (cs *controllerSession) handleAgentMessage(raw []byte) {
 			merged = append(merged, msg.Sessions...)
 			as.recentSessions = merged
 		}
+		as.syncActiveConversationsIntoRecentSessionsLocked()
 		as.mu.Unlock()
 		cs.updateSessionUI(func() {})
 	case protocol.AgentMsgHistoryMessages:
@@ -920,6 +935,14 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 		as.catalogFallbackTimer.Stop()
 		as.catalogFallbackTimer = nil
 	}
+	wasCatalogLoaded := as.catalogLoaded
+	wasReconnect := as.pendingReconnectResume
+	prevActiveRunID := as.activeRunID
+	prevActiveTaskID := as.ensureCockpitLocked().activeTaskID
+	as.pendingReconnectResume = false
+	as.reconnectAttempt = 0
+	as.everConnected.Store(true)
+
 	prevAgentID := as.selectedAgentID
 	prevCwd := as.currentCwd
 	prevViewMode := as.viewMode
@@ -933,6 +956,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	as.canManageRoots = cat.CanManageRoots
 	as.recentSessions = mergeCatalogRecentSessions(cat.RecentSessions, as.recentSessions)
 	cs.handleAgentCockpitCatalogLocked(cat)
+	as.syncActiveConversationsIntoRecentSessionsLocked()
 	as.errText = ""
 	as.statusBanner = ""
 
@@ -1004,10 +1028,22 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	agentChanged := prevAgentID != "" && as.selectedAgentID != prevAgentID
 	cwdChanged := prevCwd != "" && as.currentCwd != prevCwd
 	lostSelection := !selectedSelectable || len(as.allowedRoots) == 0 || strings.TrimSpace(as.currentCwd) == ""
+	policyRevoked := agentChanged || lostSelection || (cwdChanged && !uibridge.IsPathWithinAnyRoot(prevCwd, as.allowedRoots))
 	var cancelUploads []string
 	var refreshDiff, refreshGit, refreshWT, refreshCtx bool
 	if agentChanged || cwdChanged || lostSelection {
-		cancelRunID = as.discardActiveRunLocked()
+		if policyRevoked {
+			cancelRunID = as.discardActiveRunLocked()
+		} else {
+			nextAgent, nextCwd := as.selectedAgentID, as.currentCwd
+			as.selectedAgentID, as.currentCwd = prevAgentID, prevCwd
+			as.detachActiveRunForNavigationLocked()
+			as.selectedAgentID, as.currentCwd = nextAgent, nextCwd
+		}
+		as.settleExternalLiveHistoryLocked()
+		as.discardVisibleRunsLocked()
+		as.messages = nil
+		as.stopElapsedTickerLocked()
 		as.clearQueueAndSteerLocked()
 		as.externalInProgress = false
 		as.activeWorktreePath = ""
@@ -1016,6 +1052,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 		as.historyLoadReqID = ""
 		as.historyLoading = false
 		as.historyHasMore = false
+		as.resetCrewNavigationLocked(false)
 	}
 	if cwdChanged || len(as.allowedRoots) == 0 {
 		cancelUploads = cs.clearAgentPendingAttachmentsLocked()
@@ -1035,6 +1072,8 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 			closePTY = true
 		} else if as.viewMode == 1 && (agentChanged || cwdChanged) {
 			reopenPTY = true
+		} else if as.viewMode == 1 && selected.SupportsPty && !as.ptyOpenSent.Load() {
+			openPTY = true
 		} else if (agentChanged || cwdChanged) && as.ptyOpenSent.Load() {
 			closePTY = true
 		}
@@ -1059,6 +1098,7 @@ func (cs *controllerSession) handleAgentCatalogWithRequest(reqID string, cat *pr
 	if needArchiveHistory {
 		cs.requestAgentHistoryForCurrent()
 	}
+	cs.reconcileAgentCatalogPostLoad(cat, wasReconnect, wasCatalogLoaded, prevActiveRunID, prevActiveTaskID)
 	cs.refreshOpenWorkspaceCockpit(refreshDiff, refreshGit, refreshWT, refreshCtx)
 	cs.updateSessionUI(func() {
 		if statusTitle != "" {
@@ -1102,6 +1142,11 @@ func (cs *controllerSession) handleAgentErrorMsg(msg protocol.AgentMessage) {
 	reqID := strings.TrimSpace(msg.RequestID)
 	as.mu.Lock()
 	if targetRunID != "" && as.isRunDiscardedLocked(targetRunID) {
+		as.markBackgroundRunFinishedLocked(targetRunID)
+		as.mu.Unlock()
+		return
+	}
+	if strings.HasPrefix(reqID, "tsub-") && strings.EqualFold(strings.TrimSpace(msg.ErrorCode), "invalid_message") {
 		as.mu.Unlock()
 		return
 	}

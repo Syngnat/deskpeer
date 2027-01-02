@@ -1,6 +1,102 @@
 package top.syngnat.deskpeer.core.session
 
+import top.syngnat.deskpeer.core.model.AgentDiscoveredWorkspace
 import top.syngnat.deskpeer.core.model.AgentHistoryItem
+
+private val USER_REQUEST_BLOCK_RE = Regex(
+    """<\s*USER_REQUEST\b[^>]*>([\s\S]*?)<\s*/\s*USER_REQUEST\s*>""",
+    RegexOption.IGNORE_CASE,
+)
+private val METADATA_XML_BLOCK_RE = Regex(
+    """<\s*(system-reminder|environment_context|ide_opened_file|ide_selection|antigravity_context)\b[^>]*>[\s\S]*?<\s*/\s*\1\s*>""",
+    RegexOption.IGNORE_CASE,
+)
+private val ANY_XML_TAG_RE = Regex("""<[/!?]?[A-Za-z_][A-Za-z0-9_.:-]*(?:\s[^<>]*)?>""")
+private val TRAILING_TRUNCATED_XML_TAG_RE = Regex("""<[/!?]?[A-Za-z_][A-Za-z0-9_.:-]*(?:\s[^<>]*)?$""")
+private val UUID_LIKE_RE = Regex(
+    """^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$""",
+    RegexOption.IGNORE_CASE,
+)
+private val BARE_HEX_ID_RE = Regex("""^[0-9a-f]{16,64}$""", RegexOption.IGNORE_CASE)
+private val PREFIXED_OPAQUE_ID_RE = Regex(
+    """^(?:conv|conversation|sess|session|thread|chat|run|task)[-_][0-9a-f-]{12,}$""",
+    RegexOption.IGNORE_CASE,
+)
+private val TITLE_WHITESPACE_RE = Regex("""\s+""")
+
+fun isRawOpaqueConversationId(raw: String): Boolean {
+    val s = raw.trim()
+    if (s.isEmpty()) return false
+    return UUID_LIKE_RE.matches(s) || BARE_HEX_ID_RE.matches(s) || PREFIXED_OPAQUE_ID_RE.matches(s)
+}
+
+fun sanitizeAgentConversationTitle(
+    rawTitle: String,
+    fallback: String = "",
+    maxChars: Int = 0,
+): String {
+    if (rawTitle.isBlank()) return fallback
+    var working = rawTitle
+    val userReqMatches = USER_REQUEST_BLOCK_RE.findAll(working).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+    if (userReqMatches.isNotEmpty()) {
+        working = userReqMatches.last()
+    } else {
+        val withoutMeta = METADATA_XML_BLOCK_RE.replace(working, " ")
+        if (withoutMeta.isNotBlank()) {
+            working = withoutMeta
+        }
+    }
+    working = ANY_XML_TAG_RE.replace(working, " ")
+    working = TRAILING_TRUNCATED_XML_TAG_RE.replace(working, " ")
+    val collapsed = working.replace(TITLE_WHITESPACE_RE, " ").trim()
+    if (collapsed.isEmpty() ||
+        collapsed.equals("Agent task", ignoreCase = true) ||
+        isRawOpaqueConversationId(collapsed)
+    ) {
+        return fallback
+    }
+    if (maxChars > 0 && collapsed.length > maxChars) {
+        return collapsed.take(maxChars).trimEnd() + "…"
+    }
+    return collapsed
+}
+
+fun filterVisibleDiscoveredWorkspaces(state: AgentSessionState): List<AgentDiscoveredWorkspace> =
+    state.discoveredWorkspaces
+        .filter { ws ->
+            (ws.allowed || state.canManageRoots) &&
+                (!isBareFilesystemRootPath(ws.path) || ws.sessionCount > 0 || pathsEqual(ws.path, state.selectedCwd))
+        }
+        .sortedWith(
+            compareByDescending<AgentDiscoveredWorkspace> { ws ->
+                pathsEqual(ws.path, state.selectedCwd)
+            }.thenByDescending { ws ->
+                state.selectedAgentId.isNotBlank() && ws.agentIds.any { it.equals(state.selectedAgentId, ignoreCase = true) }
+            }.thenByDescending { it.allowed }
+                .thenByDescending { it.lastUsedAt }
+                .thenByDescending { it.sessionCount },
+        )
+
+fun shouldEffectiveHideEmptyWorkspaces(
+    state: AgentSessionState,
+    hideEmptyRequested: Boolean,
+    originFilter: String = "",
+    query: String = "",
+    archiveFilter: String = "active",
+): Boolean {
+    if (!hideEmptyRequested) return false
+    if (query.isNotBlank() || originFilter.isNotBlank() || !archiveFilter.equals("active", ignoreCase = true)) {
+        return true
+    }
+    val nonEmpty = buildAgentProjectTree(
+        state = state,
+        originFilter = originFilter,
+        query = query,
+        archiveFilter = archiveFilter,
+        hideEmptyWorkspaces = true,
+    )
+    return nonEmpty.isNotEmpty()
+}
 
 data class AgentProjectGroup(
     val path: String,
@@ -71,6 +167,9 @@ fun buildAgentProjectTree(
     if (archive != "archived") {
         state.discoveredWorkspaces.forEach { ws ->
             if (!ws.allowed && !state.canManageRoots) return@forEach
+            if (isBareFilesystemRootPath(ws.path) && ws.sessionCount <= 0 && !pathsEqual(ws.path, state.selectedCwd)) {
+                return@forEach
+            }
             val match = agentId.isEmpty() || ws.agentIds.isEmpty() ||
                 ws.agentIds.any { it.trim().equals(agentId, ignoreCase = true) }
             if (agentId.isNotEmpty() && !match) return@forEach
@@ -80,6 +179,19 @@ fun buildAgentProjectTree(
         }
         if (state.selectedCwd.isNotBlank()) {
             ensure(state.selectedCwd, allowed = true, lastUsedAt = 0L, sessionCount = 0)
+        }
+        state.tasks.forEach { task ->
+            if (task.crewRole.equals("worker", ignoreCase = true)) return@forEach
+            if (!AgentBackgroundReattach.isActiveTaskStatus(task.status)) return@forEach
+            val tAgent = task.agentId.trim().lowercase()
+            if (agentId.isNotEmpty() && tAgent.isNotEmpty() && tAgent != agentId) return@forEach
+            val tCwd = task.cwd.trim()
+            if (tCwd.isEmpty()) return@forEach
+            val allowed = state.allowedRoots.isEmpty() || isPathWithinAnyRoot(tCwd, state.allowedRoots)
+            if (!allowed && !state.canManageRoots) return@forEach
+            if (ensure(tCwd, allowed = allowed, lastUsedAt = maxOf(task.updatedAt, task.createdAt), sessionCount = 1) != null) {
+                hasAgentProjects = true
+            }
         }
     }
 
@@ -121,6 +233,9 @@ fun buildAgentProjectTree(
                 .thenByDescending { it.updatedAt },
         )
         val count = maxOf(sortedSessions.size, acc.sessionCount)
+        if (isBareFilesystemRootPath(acc.path) && count == 0 && !acc.isCurrent) {
+            return@mapNotNull null
+        }
         if (hasChildWorkspaces && !acc.isCurrent && sortedSessions.isEmpty() && count == 0 && needle.isEmpty()) {
             if (hasAnyChildProjectPath(acc.path, allPaths)) return@mapNotNull null
         }
@@ -132,7 +247,10 @@ fun buildAgentProjectTree(
                 sortedSessions
             } else {
                 val matched = sortedSessions.filter {
-                    it.title.lowercase().contains(needle) || it.conversationId.lowercase().contains(needle)
+                    val cleanTitle = sanitizeAgentConversationTitle(it.title)
+                    cleanTitle.lowercase().contains(needle) ||
+                        it.title.lowercase().contains(needle) ||
+                        it.conversationId.lowercase().contains(needle)
                 }
                 if (matched.isEmpty()) return@mapNotNull null
                 matched
@@ -152,23 +270,43 @@ fun buildAgentProjectTree(
         )
     }.sortedWith(
         compareByDescending<AgentProjectGroup> { it.isCurrent }
-            .thenByDescending { it.sessions.isNotEmpty() }
+            .thenByDescending { grp -> hasActiveWorkspaceTask(state, grp.path) }
+            .thenByDescending { it.sessions.isNotEmpty() || it.sessionCount > 0 }
             .thenByDescending { it.lastUsedAt }
             .thenByDescending { it.sessionCount }
             .thenBy { it.name.lowercase() },
     )
 }
 
+private fun hasActiveWorkspaceTask(state: AgentSessionState, workspacePath: String): Boolean {
+    if (workspacePath.isBlank()) return false
+    if (state.isRunning && pathsEqual(state.selectedCwd, workspacePath)) return true
+    if (state.detachedRuns.values.any { pathsEqual(it.cwd, workspacePath) }) return true
+    return state.tasks.any { task ->
+        !task.crewRole.equals("worker", ignoreCase = true) &&
+            AgentBackgroundReattach.isActiveTaskStatus(task.status) &&
+            pathsEqual(task.cwd, workspacePath)
+    }
+}
+
 fun currentAgentConversationTitle(state: AgentSessionState): String {
     val cid = state.conversationId.trim()
     if (cid.isNotEmpty()) {
-        val found = state.history.firstOrNull { it.conversationId == cid && it.title.isNotBlank() }
-        if (found != null) return found.title.trim()
+        val found = state.history.firstOrNull { it.conversationId == cid }
+        if (found != null) {
+            val clean = sanitizeAgentConversationTitle(found.title)
+            if (clean.isNotEmpty()) return clean
+        }
+        val activeTask = state.tasks.firstOrNull { it.conversationId.trim() == cid }
+        if (activeTask != null) {
+            val cleanTask = sanitizeAgentConversationTitle(activeTask.title, maxChars = 42)
+            if (cleanTask.isNotEmpty()) return cleanTask
+        }
     }
     val firstUser = state.messages.firstOrNull { it.role == AgentMessageRole.USER && it.text.isNotBlank() }
     if (firstUser != null) {
-        val single = firstUser.text.replace('\n', ' ').trim()
-        return if (single.length > 42) single.take(42) + "…" else single
+        val clean = sanitizeAgentConversationTitle(firstUser.text, maxChars = 42)
+        if (clean.isNotEmpty()) return clean
     }
     return shortPathLabel(state.selectedCwd)
 }
@@ -211,12 +349,14 @@ private fun normalizeArchiveFilter(raw: String): String = when (raw.trim().lower
     else -> "active"
 }
 
-private fun isBareFilesystemRootPath(raw: String): Boolean {
+internal fun isBareFilesystemRootPath(raw: String): Boolean {
     val s = raw.trim()
-    if (s.isEmpty() || s == "/" || s == "\\") return true
+    if (s.isEmpty()) return true
+    if (s.all { it == '/' || it == '\\' }) return true
     val isDrive = s.length >= 2 && s[1] == ':' && s[0].isLetter()
-    if (s.length == 2 && isDrive) return true
-    return s.length == 3 && isDrive && (s[2] == '\\' || s[2] == '/')
+    if (!isDrive) return false
+    if (s.length == 2) return true
+    return s.substring(2).all { it == '\\' || it == '/' }
 }
 
 private fun matchesArchiveFilter(archived: Boolean, filter: String): Boolean = when (filter) {

@@ -84,7 +84,7 @@ func scanGrokMetadata(home string, res *nativeDiscoveryResult, wantWorkspaces, w
 			if updInfo, uErr := os.Stat(filepath.Join(sessDir, "updates.jsonl")); uErr == nil && updInfo.ModTime().Unix() > ts {
 				ts = updInfo.ModTime().Unix()
 			}
-			title, sumTS := readGrokSummaryJSON(filepath.Join(sessDir, "summary.json"))
+			title, sumTS := readGrokSummaryJSON(filepath.Join(sessDir, "summary.json"), sid)
 			if sumTS > ts {
 				ts = sumTS
 			}
@@ -134,7 +134,7 @@ func decodeGrokEncodedCwd(encoded string) (string, bool) {
 	return filepath.Clean(unescaped), true
 }
 
-func readGrokSummaryJSON(path string) (string, int64) {
+func readGrokSummaryJSON(path, convID string) (string, int64) {
 	raw, err := readBoundedHead(path, 32*1024)
 	if err != nil || len(raw) == 0 {
 		return "", 0
@@ -148,9 +148,9 @@ func readGrokSummaryJSON(path string) (string, int64) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return "", 0
 	}
-	title := sanitizeHistoryTitle(doc.Title)
+	title := SanitizeConversationTitle(doc.Title, convID)
 	if title == "" {
-		title = sanitizeHistoryTitle(doc.Summary)
+		title = SanitizeConversationTitle(doc.Summary, convID)
 	}
 	ts := parseFlexibleTimestamp(doc.UpdatedAt)
 	if ts == 0 {
@@ -214,6 +214,7 @@ func loadGrokTranscript(home string, policy Policy, convID string) rawTranscript
 		}
 		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
 		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		finalizeAssistantHistoryBlocks(curAssistant)
 		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
 			msgs = append(msgs, *curAssistant)
 		}
@@ -251,7 +252,7 @@ func loadGrokTranscript(home string, policy Policy, convID string) rawTranscript
 				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 			}
 			lastEventKind = "thinking"
-			curAssistant.Thinking = appendTranscriptSection(curAssistant.Thinking, txt, "", maxTranscriptMsgThinkBytes)
+			appendAssistantThinking(curAssistant, txt, "")
 		case "agent_message_chunk", "message_chunk", "assistant":
 			txt := extractGrokChunkText(update)
 			if txt == "" {
@@ -261,7 +262,7 @@ func loadGrokTranscript(home string, policy Policy, convID string) rawTranscript
 				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
 			}
 			lastEventKind = "message"
-			curAssistant.Text = appendTranscriptSection(curAssistant.Text, txt, "", maxTranscriptMsgTextBytes*2)
+			appendAssistantText(curAssistant, txt, "")
 		case "tool_call":
 			if curAssistant == nil {
 				curAssistant = &protocol.AgentHistoryMessage{Role: "assistant"}
@@ -324,6 +325,7 @@ func loadGrokTranscript(home string, policy Policy, convID string) rawTranscript
 	if curAssistant != nil {
 		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
 		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		finalizeAssistantHistoryBlocks(curAssistant)
 		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
 			msgs = append(msgs, *curAssistant)
 		}
@@ -420,7 +422,7 @@ func scanDeepSeekMetadata(home string, res *nativeDiscoveryResult, wantWorkspace
 	}
 
 	for _, f := range files {
-		cwd, title, ts := readDeepSeekSessionHeader(f.path)
+		cwd, title, ts := readDeepSeekSessionHeader(f.path, f.id)
 		if ts <= 0 {
 			ts = f.mtime
 		}
@@ -447,7 +449,7 @@ func scanDeepSeekMetadata(home string, res *nativeDiscoveryResult, wantWorkspace
 	}
 }
 
-func readDeepSeekSessionHeader(path string) (cwd, title string, ts int64) {
+func readDeepSeekSessionHeader(path, convID string) (cwd, title string, ts int64) {
 	scanBoundedHeadLines(path, maxNativeSessionFileBytes, 16, func(line []byte) bool {
 		if len(line) == 0 || line[0] != '{' {
 			return true
@@ -457,6 +459,10 @@ func readDeepSeekSessionHeader(path string) (cwd, title string, ts int64) {
 			Workspace string          `json:"workspace"`
 			Title     string          `json:"title"`
 			Summary   string          `json:"summary"`
+			Role      string          `json:"role"`
+			Type      string          `json:"type"`
+			Text      string          `json:"text"`
+			Content   string          `json:"content"`
 			UpdatedAt json.RawMessage `json:"updated_at"`
 			Timestamp json.RawMessage `json:"timestamp"`
 		}
@@ -473,7 +479,10 @@ func readDeepSeekSessionHeader(path string) (cwd, title string, ts int64) {
 			}
 		}
 		if title == "" {
-			title = sanitizeHistoryTitle(nonEmptyStr(row.Title, row.Summary))
+			title = SanitizeConversationTitle(nonEmptyStr(row.Title, row.Summary), convID)
+		}
+		if title == "" && (strings.EqualFold(strings.TrimSpace(row.Role), "user") || strings.EqualFold(strings.TrimSpace(row.Type), "user_message")) {
+			title = SanitizeConversationTitle(nonEmptyStr(row.Text, row.Content), convID)
 		}
 		if parsed := parseFlexibleTimestamp(row.UpdatedAt); parsed > ts {
 			ts = parsed
@@ -508,7 +517,7 @@ func findDeepSeekTranscriptPath(home string, policy Policy, convID string) strin
 	if target == "" {
 		return ""
 	}
-	cwd, _, _ := readDeepSeekSessionHeader(target)
+	cwd, _, _ := readDeepSeekSessionHeader(target, convID)
 	if len(policy.AllowedRoots) > 0 {
 		if cwd == "" {
 			return ""
@@ -545,6 +554,7 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 		}
 		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
 		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		finalizeAssistantHistoryBlocks(curAssistant)
 		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
 			msgs = append(msgs, *curAssistant)
 		}
@@ -658,7 +668,10 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 			}
 			a := ensureAssistant(ts)
 			if think != "" {
-				a.Thinking = appendTranscriptSection(a.Thinking, think, "\n\n", maxTranscriptMsgThinkBytes)
+				appendAssistantThinking(a, think, "\n\n")
+			}
+			if txt != "" {
+				appendAssistantText(a, txt, "\n\n")
 			}
 			for _, rawTC := range rawToolCalls {
 				tcm, ok := rawTC.(map[string]any)
@@ -683,13 +696,11 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 					sum = summarizeAny(firstNonNil(tcm["arguments"], tcm["input"]))
 				}
 				appendToolTrackedByIDAndOpen(a, toolIdxByID, openToolIDs, id, protocol.AgentHistoryToolItem{
+					ID:      id,
 					Name:    name,
 					Summary: truncateUTF8Transcript(sum, maxTranscriptToolSumBytes),
 					Status:  "running",
 				})
-			}
-			if txt != "" {
-				a.Text = appendTranscriptSection(a.Text, txt, "\n\n", maxTranscriptMsgTextBytes*2)
 			}
 			if len(rawToolCalls) > 0 {
 				lastEventKind = "tool_call"
@@ -705,6 +716,7 @@ func loadDeepSeekTranscript(home string, policy Policy, convID string) rawTransc
 	if curAssistant != nil {
 		curAssistant.Text = strings.TrimSpace(curAssistant.Text)
 		curAssistant.Thinking = strings.TrimSpace(curAssistant.Thinking)
+		finalizeAssistantHistoryBlocks(curAssistant)
 		if curAssistant.Text != "" || curAssistant.Thinking != "" || len(curAssistant.Tools) > 0 {
 			msgs = append(msgs, *curAssistant)
 		}

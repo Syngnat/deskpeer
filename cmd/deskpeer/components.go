@@ -14,6 +14,7 @@ const (
 	badgeSuccess
 	badgeAccent
 	badgeDanger
+	badgeWarning
 )
 
 type textInputOptions struct {
@@ -248,6 +249,10 @@ func badgeColors(p palette, tone badgeTone) (bg, fg, border ui.Color) {
 		bg = p.DangerSoft
 		border = p.DangerBorder
 		fg = p.Danger
+	case badgeWarning:
+		bg = p.WarningSoft
+		border = p.WarningBorder
+		fg = p.Warning
 	}
 	return bg, fg, border
 }

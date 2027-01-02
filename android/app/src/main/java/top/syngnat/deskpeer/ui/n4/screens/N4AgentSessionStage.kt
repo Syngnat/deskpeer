@@ -46,6 +46,10 @@ internal fun executeAgentSlashCommand(
         AgentSlashCommand.SCREENSHOT -> viewModel.requestAgentHostSnapshot()
         AgentSlashCommand.REVIEW -> onOpenCollabTab(1)
         AgentSlashCommand.HANDOFF -> onOpenCollabTab(0)
+        AgentSlashCommand.CREW -> {
+            viewModel.setAgentCrewModeEnabled(true)
+            viewModel.setAgentCrewSheetOpen(true)
+        }
     }
 }
 
@@ -72,14 +76,14 @@ internal fun ColumnScope.N4AgentSessionActiveBody(
 ) {
     val n4 = LocalN4Palette.current
     when {
-        !agentState.catalogLoaded -> {
+        !agentState.catalogLoaded && agentState.messages.isEmpty() && agentState.agents.isEmpty() -> {
             N4AgentCatalogLoadingPane(
                 agentState = agentState,
                 onRetry = { viewModel.refreshAgentCatalog() },
                 modifier = Modifier.weight(1f),
             )
         }
-        agentState.agents.isEmpty() -> {
+        agentState.catalogLoaded && agentState.agents.isEmpty() -> {
             N4AgentNoAgentsPane(
                 catalogLoading = agentState.catalogLoading,
                 onRefresh = { viewModel.refreshAgentCatalog() },
@@ -110,6 +114,7 @@ internal fun ColumnScope.N4AgentSessionActiveBody(
                 onQuestionAnswer = { qid, ans, cancel -> viewModel.sendAgentQuestionAnswer(qid, ans, cancel) },
                 onUndoCheckpoint = { cpId -> viewModel.rollbackAgentCheckpoint(cpId) },
                 onOpenDiff = {
+                    viewModel.clearAgentGitDiffOverride()
                     onOpenDiff()
                     viewModel.requestAgentGitDiff()
                     viewModel.requestAgentGitStatus()
@@ -129,9 +134,36 @@ internal fun ColumnScope.N4AgentSessionActiveBody(
                 onEscalate = { target, cwd ->
                     viewModel.escalateAgentSession(target, cwd.ifBlank { agentState.selectedCwd })
                 },
+                onSwitchConversation = { item -> viewModel.openAgentConversation(item) },
                 modifier = Modifier.weight(1f),
             )
             HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+            if (agentState.activeCrew != null) {
+                N4AgentCrewDock(
+                    agentState = agentState,
+                    onOpenSheet = { viewModel.setAgentCrewSheetOpen(true) },
+                    onInspectWorker = { worker -> viewModel.inspectAgentCrewWorkerStream(worker) },
+                    onBackToBrainStream = { viewModel.inspectAgentCrewCoordinatorStream() },
+                    onSteerWorker = { worker ->
+                        viewModel.setAgentCrewSteerTarget(worker.dispatchId, agentState.steerInterrupt)
+                    },
+                    onPreviewDiffCwd = { wtPath ->
+                        onOpenDiff()
+                        viewModel.requestAgentGitDiffForCwd(wtPath)
+                    },
+                    onResolveGate = { gateId, res -> viewModel.resolveAgentCrewGate(gateId, res) },
+                    onWorkerApprovalDecision = { worker, apId, dec, optId ->
+                        val tid = worker.backgroundTaskId.ifBlank { worker.taskId }
+                        viewModel.sendAgentApprovalDecision(apId, dec, taskId = tid, optionId = optId)
+                    },
+                    onWorkerQuestionAnswer = { worker, qId, ans, cancel ->
+                        val tid = worker.backgroundTaskId.ifBlank { worker.taskId }
+                        viewModel.sendAgentQuestionAnswer(qId, ans, cancel, taskId = tid)
+                    },
+                    onConfirmOrArmAction = { action -> viewModel.confirmOrArmAgentCrewAction(action) },
+                    onDismissFinished = { viewModel.dismissFinishedAgentCrew() },
+                )
+            }
             val modes = agentState.selectedAgent?.modes.orEmpty()
             val agentDisplayName = agentState.selectedAgent?.name?.ifBlank { agentState.selectedAgentId }
                 ?: agentState.selectedAgentId
@@ -171,10 +203,16 @@ internal fun ColumnScope.N4AgentSessionActiveBody(
                 onDismissHostSnapshot = viewModel::clearAgentPendingHostSnapshot,
                 onSelectMode = viewModel::selectAgentMode,
                 onToggleWorktree = viewModel::setAgentUseWorktree,
+                onToggleCrewMode = viewModel::setAgentCrewModeEnabled,
+                onOpenCrewSheet = { viewModel.setAgentCrewSheetOpen(true) },
+                onToggleSteerInterrupt = { intr ->
+                    viewModel.setAgentCrewSteerTarget(agentState.steerTargetDispatchId, intr)
+                },
+                onClearSteerTarget = { viewModel.setAgentCrewSteerTarget(null) },
                 isRunning = agentState.isRunning,
                 canSend = agentState.canSend,
                 hasReadyAttachments = agentState.hasReadyAttachments,
-                canAttach = agentState.selectedCwd.isNotBlank() && !agentState.isRunning,
+                canAttach = agentState.selectedCwd.isNotBlank(),
                 onSend = {
                     val toSend = AgentSlashCommand.normalizeSlashInput(prompt).trim()
                     val exactSlash = AgentSlashCommand.entries.firstOrNull { it.command.equals(toSend, ignoreCase = true) }

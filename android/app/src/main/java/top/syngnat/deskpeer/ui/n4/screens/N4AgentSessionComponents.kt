@@ -186,7 +186,7 @@ private fun N4AgentAssistantCard(
             }
             if (message.streaming) {
                 Row(
-                    modifier = Modifier.widthIn(max = 156.dp),
+                    modifier = Modifier.widthIn(max = 196.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -201,6 +201,12 @@ private fun N4AgentAssistantCard(
                         fontSize = N4TokensGen.TextXs,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    N4AgentStreamingElapsedClock(
+                        messageId = message.id,
+                        streaming = message.streaming,
+                        startedAtMs = message.startedAtMs,
                     )
                 }
             } else if (message.text.isNotBlank()) {
@@ -208,45 +214,12 @@ private fun N4AgentAssistantCard(
             }
         }
 
-        if (message.thinking.isNotBlank()) {
-            N4AgentThinkingSection(
-                messageId = message.id,
-                thinking = message.thinking,
-                streaming = message.streaming,
-                activePhase = message.activePhase,
-            )
-        }
-
-        if (message.tools.isNotEmpty()) {
-            N4AgentToolActivitySection(
-                messageId = message.id,
-                tools = message.tools,
-                streaming = message.streaming,
-                onCopyText = onCopyText,
-            )
-        }
-
-        message.effectiveApprovals.forEach { approval ->
-            N4AgentApprovalCard(
-                approval = approval,
-                onDecision = { decision, optionId -> onApprovalDecision(approval.id, decision, optionId) },
-            )
-        }
-
-        message.effectiveQuestions.forEach { question ->
-            N4AgentQuestionCard(
-                question = question,
-                onSubmit = { answers -> onQuestionAnswer(question.id, answers, false) },
-                onCancel = { onQuestionAnswer(question.id, emptyList(), true) },
-            )
-        }
-
-        if (message.text.isNotBlank()) {
-            N4AgentMarkdownView(
-                markdown = message.text,
-                onCopyText = onCopyText,
-            )
-        }
+        N4AgentMessageTimelineView(
+            message = message,
+            onCopyText = onCopyText,
+            onApprovalDecision = onApprovalDecision,
+            onQuestionAnswer = onQuestionAnswer,
+        )
 
         if (fileRefs.isNotEmpty()) {
             N4AgentFileRefStrip(refs = fileRefs, onOpenFile = onOpenFile)

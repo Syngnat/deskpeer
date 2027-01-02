@@ -74,7 +74,7 @@ type agentHistoryWatcher struct {
 }
 
 func (s *liveSession) canEmitHistoryWatchSnapshot(watchSeq uint64, agentID, convID string) bool {
-	if s == nil || s.isAgentClosed() || s.agentRunInFlight.Load() {
+	if s == nil || s.isAgentClosed() {
 		return false
 	}
 	s.agentMu.Lock()
@@ -83,10 +83,8 @@ func (s *liveSession) canEmitHistoryWatchSnapshot(watchSeq uint64, agentID, conv
 	if !seqOK {
 		return false
 	}
-	if s.agent != nil && strings.TrimSpace(convID) != "" {
-		if mgr := s.agent.ensureAgentTaskManager(); mgr != nil && mgr.HasActiveConversation(agentID, convID) {
-			return false
-		}
+	if strings.TrimSpace(convID) != "" && s.isConversationActivelyManaged(agentID, convID) {
+		return false
 	}
 	return true
 }
@@ -129,7 +127,7 @@ func (s *liveSession) startAgentHistoryWatch(
 	initial agentcli.TranscriptResult,
 	initialFP string,
 ) {
-	if s == nil || s.agent == nil || s.isAgentClosed() || !s.isOwnerSession() || s.agentRunInFlight.Load() {
+	if s == nil || s.agent == nil || s.isAgentClosed() || !s.isOwnerSession() {
 		return
 	}
 	convID = strings.TrimSpace(convID)
@@ -137,7 +135,7 @@ func (s *liveSession) startAgentHistoryWatch(
 		s.stopAgentHistoryWatch()
 		return
 	}
-	if mgr := s.agent.ensureAgentTaskManager(); mgr != nil && mgr.HasActiveConversation(agentID, convID) {
+	if s.isConversationActivelyManaged(agentID, convID) {
 		return
 	}
 
@@ -151,7 +149,7 @@ func (s *liveSession) startAgentHistoryWatch(
 	if watchSeq == 0 {
 		watchSeq = s.agentHistoryWatchSeq
 	}
-	if s.agentClosed || watchSeq != s.agentHistoryWatchSeq || s.agentRunInFlight.Load() {
+	if s.agentClosed || watchSeq != s.agentHistoryWatchSeq || s.hasActiveRunForConversationLocked(agentID, convID) {
 		s.agentMu.Unlock()
 		cancel()
 		close(done)

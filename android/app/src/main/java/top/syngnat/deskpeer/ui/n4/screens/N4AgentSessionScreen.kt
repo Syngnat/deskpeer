@@ -36,8 +36,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import top.syngnat.deskpeer.AppViewModel
 import top.syngnat.deskpeer.R
 import top.syngnat.deskpeer.core.model.Wire
+import top.syngnat.deskpeer.core.session.AgentCrewReducer
 import top.syngnat.deskpeer.core.session.AgentSlashCommand
 import top.syngnat.deskpeer.core.session.SessionEngine
+import top.syngnat.deskpeer.core.session.SessionPhase
 import top.syngnat.deskpeer.core.session.latestPendingPromptCueKey
 import top.syngnat.deskpeer.core.session.shouldKeepAgentScreenOn
 import top.syngnat.deskpeer.ui.n4.styles.LocalN4Palette
@@ -50,6 +52,7 @@ fun N4AgentSessionScreen(
 ) {
     val n4 = LocalN4Palette.current
     val sessionState by engine.state.collectAsStateWithLifecycle()
+    val chromeState by viewModel.sessionChromeState.collectAsStateWithLifecycle()
     val agentState by engine.agentState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -108,12 +111,16 @@ fun N4AgentSessionScreen(
     BackHandler {
         when {
             annotateTarget != null -> annotateTarget = null
+            agentState.crewSheetOpen -> viewModel.setAgentCrewSheetOpen(false)
             upgradeSheet.isNotEmpty() -> upgradeSheet = ""
             showHostFiles -> showHostFiles = false
             showModelSheet -> showModelSheet = false
             showCollab -> showCollab = false
             showTasks -> showTasks = false
-            showDiff -> showDiff = false
+            showDiff -> {
+                viewModel.clearAgentGitDiffOverride()
+                showDiff = false
+            }
             showPicker -> showPicker = false
             !showWorkspaceHub && agentState.catalogLoaded -> {
                 showWorkspaceHub = true
@@ -141,6 +148,15 @@ fun N4AgentSessionScreen(
             lastCuedPromptKey = pendingCueKey
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         }
+    }
+
+    var lastCrewNeedsYouCount by rememberSaveable { mutableIntStateOf(0) }
+    val crewNeedsYouCount = AgentCrewReducer.effectiveNeedsYouCount(agentState.activeCrew)
+    LaunchedEffect(crewNeedsYouCount) {
+        if (AgentCrewReducer.shouldTriggerNeedsYouHaptic(lastCrewNeedsYouCount, crewNeedsYouCount)) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+        lastCrewNeedsYouCount = crewNeedsYouCount
     }
 
     DisposableEffect(lifecycleOwner, engine) {
@@ -213,13 +229,16 @@ fun N4AgentSessionScreen(
             onSwitchMode = viewModel::switchAgentMode,
             onNewChat = viewModel::newAgentConversation,
             onOpenDiff = {
+                viewModel.clearAgentGitDiffOverride()
                 showDiff = true
                 viewModel.requestAgentGitDiff()
                 viewModel.requestAgentGitStatus()
             },
             onOpenTasks = { showTasks = true },
             onOpenCollab = { collabInitialTab = 0; showCollab = true },
-            onOpenUpgradeSheet = { upgradeSheet = it },
+            onOpenUpgradeSheet = { sheet ->
+                if (sheet == "crew") viewModel.setAgentCrewSheetOpen(true) else upgradeSheet = sheet
+            },
             onExportMarkdown = {
                 val md = viewModel.formatAgentTranscriptMarkdown()
                 if (md.isNotBlank()) { clipboard.setText(AnnotatedString(md)); viewModel.showNotice(exportCopiedLabel) }
@@ -229,7 +248,14 @@ fun N4AgentSessionScreen(
             onExit = onExit,
         )
         HorizontalDivider(color = n4.stageBorder, thickness = 1.dp)
+        val reconnectBanner = if (sessionState.phase != SessionPhase.CONNECTED || chromeState?.reconnectingAgent == true) {
+            chromeState?.statusDetail?.takeIf { it.isNotBlank() }
+                ?: sessionState.statusDetail.ifBlank { stringResource(R.string.agent_status_reconnecting_task) }
+        } else {
+            null
+        }
         N4AgentSessionBanners(
+            reconnectingStatus = reconnectBanner,
             warning = sessionState.warning,
             agentState = agentState,
             onClearWarning = engine::clearWarning,
@@ -282,6 +308,7 @@ fun N4AgentSessionScreen(
         pickerInitialTab = pickerInitialTab,
         onDismissPicker = { showPicker = false },
         showDiff = showDiff,
+        onOpenDiff = { showDiff = true },
         onDismissDiff = { showDiff = false },
         showTasks = showTasks,
         onDismissTasks = { showTasks = false },

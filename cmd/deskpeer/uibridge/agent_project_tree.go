@@ -35,13 +35,14 @@ func ClampAgentSidebarWidth(w float32) float32 {
 // AgentProjectGroup represents one workspace folder and its sessions in the
 // AGY-style Projects -> Conversations tree.
 type AgentProjectGroup struct {
-	Path         string
-	Name         string
-	Allowed      bool
-	IsCurrent    bool
-	LastUsedAt   int64
-	SessionCount int
-	Sessions     []AgentHistoryOption
+	Path          string
+	Name          string
+	Allowed       bool
+	IsCurrent     bool
+	HasActiveTask bool
+	LastUsedAt    int64
+	SessionCount  int
+	Sessions      []AgentHistoryOption
 }
 
 type projectGroupAccum struct {
@@ -55,6 +56,7 @@ type projectGroupAccum struct {
 type AgentProjectTreeOptions struct {
 	ArchiveFilter string // "active" (default), "archived", or "all"
 	HideEmpty     bool
+	ActiveCwds    []string
 }
 
 // BuildAgentProjectTree groups workspaces for selectedAgentID (matching
@@ -80,7 +82,7 @@ func BuildAgentProjectTree(
 	}
 	opts.ArchiveFilter = NormalizeAgentArchiveFilter(opts.ArchiveFilter)
 	order := collectAgentProjectGroups(selectedAgentID, currentCwd, discovered, allowedRoots, recentSessions, originFilter, opts.ArchiveFilter)
-	return filterAndSortProjectGroups(order, query, opts.HideEmpty)
+	return filterAndSortProjectGroups(order, query, opts.HideEmpty, opts.ActiveCwds)
 }
 
 func collectAgentProjectGroups(
@@ -139,6 +141,9 @@ func collectAgentProjectGroups(
 
 	if archive != "archived" {
 		for _, ws := range discovered {
+			if isBareFilesystemRoot(ws.Path) && ws.SessionCount == 0 && !pathsEqualRemote(ws.Path, currentCwd) {
+				continue
+			}
 			matchesAgent := agentID == "" || len(ws.AgentIDs) == 0
 			for _, aid := range ws.AgentIDs {
 				if strings.EqualFold(strings.TrimSpace(aid), agentID) {
@@ -174,7 +179,7 @@ func collectAgentProjectGroups(
 	return order
 }
 
-func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEmpty bool) []AgentProjectGroup {
+func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEmpty bool, activeCwds []string) []AgentProjectGroup {
 	needle := strings.ToLower(strings.TrimSpace(query))
 	hasChildWorkspace := false
 	allPaths := make([]string, 0, len(order))
@@ -196,7 +201,26 @@ func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEm
 		if len(acc.group.Sessions) > acc.group.SessionCount {
 			acc.group.SessionCount = len(acc.group.Sessions)
 		}
-		if hasChildWorkspace && len(acc.group.Sessions) == 0 && acc.group.SessionCount == 0 && needle == "" {
+		if isBareFilesystemRoot(acc.group.Path) && acc.group.SessionCount == 0 && len(acc.group.Sessions) == 0 && !acc.group.IsCurrent {
+			continue
+		}
+		for _, s := range acc.group.Sessions {
+			if s.LiveStatus == "running" || s.LiveStatus == "awaiting_approval" || s.LiveStatus == "awaiting_input" {
+				acc.group.HasActiveTask = true
+			}
+			if s.UpdatedAt > acc.group.LastUsedAt {
+				acc.group.LastUsedAt = s.UpdatedAt
+			}
+		}
+		if !acc.group.HasActiveTask {
+			for _, ac := range activeCwds {
+				if pathsEqualRemote(ac, acc.group.Path) || PathsMatchOrSubdir(ac, acc.group.Path) {
+					acc.group.HasActiveTask = true
+					break
+				}
+			}
+		}
+		if hasChildWorkspace && len(acc.group.Sessions) == 0 && acc.group.SessionCount == 0 && needle == "" && !acc.group.IsCurrent {
 			if hasAnyChildPath(acc.group.Path, allPaths) {
 				continue
 			}
@@ -207,7 +231,9 @@ func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEm
 			if !nameMatch {
 				var matched []AgentHistoryOption
 				for _, s := range acc.group.Sessions {
+					cleanTitle := SanitizeAgentSessionTitle(s.Title, s.ConversationID)
 					if strings.Contains(strings.ToLower(s.Title), needle) ||
+						strings.Contains(strings.ToLower(cleanTitle), needle) ||
 						strings.Contains(strings.ToLower(s.ConversationID), needle) {
 						matched = append(matched, s)
 					}
@@ -218,7 +244,7 @@ func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEm
 				acc.group.Sessions = matched
 			}
 		}
-		if hideEmpty && acc.group.SessionCount == 0 && !acc.group.IsCurrent {
+		if hideEmpty && acc.group.SessionCount == 0 && !acc.group.IsCurrent && !acc.group.HasActiveTask {
 			continue
 		}
 		out = append(out, acc.group)
@@ -226,8 +252,14 @@ func filterAndSortProjectGroups(order []*projectGroupAccum, query string, hideEm
 
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
-		aHasSess := len(a.Sessions) > 0
-		bHasSess := len(b.Sessions) > 0
+		if a.HasActiveTask != b.HasActiveTask {
+			return a.HasActiveTask
+		}
+		if a.IsCurrent != b.IsCurrent {
+			return a.IsCurrent
+		}
+		aHasSess := len(a.Sessions) > 0 || a.SessionCount > 0
+		bHasSess := len(b.Sessions) > 0 || b.SessionCount > 0
 		if aHasSess != bHasSess {
 			return aHasSess
 		}

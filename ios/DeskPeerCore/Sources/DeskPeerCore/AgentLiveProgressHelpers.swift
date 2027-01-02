@@ -92,12 +92,37 @@ public enum AgentLiveProgressHelper {
         return String(format: "%dh %02dm", hours, remMins)
     }
 
+    public static func formatElapsedClock(seconds: Int) -> String {
+        let clamped = max(0, seconds)
+        let mins = clamped / 60
+        let remSecs = clamped % 60
+        if mins < 60 {
+            return String(format: "%02d:%02d", mins, remSecs)
+        }
+        let hours = mins / 60
+        let remMins = mins % 60
+        return String(format: "%d:%02d:%02d", hours, remMins, remSecs)
+    }
+
     public static func localizeStatus(_ raw: String) -> String {
         let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !s.isEmpty else { return "" }
         if s.hasPrefix("Starting MCP server: ") {
             let rest = String(s.dropFirst("Starting MCP server: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
             return CoreL10n.f("正在启动 MCP 服务：%@", rest)
+        }
+        if s.lowercased().hasPrefix("starting ") {
+            var target = String(s.dropFirst("Starting ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            if target.hasSuffix("…") {
+                target.removeLast()
+            } else if target.hasSuffix("...") {
+                target.removeLast(3)
+            }
+            target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+            if target.isEmpty {
+                return CoreL10n.t("正在启动…")
+            }
+            return CoreL10n.f("正在启动 %@…", target)
         }
         if s.hasPrefix("MCP ready: ") {
             let rest = String(s.dropFirst("MCP ready: ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -126,6 +151,12 @@ public enum AgentLiveProgressHelper {
             }
         }
         switch s.lowercased() {
+        case "preparing workspace checkpoint…", "preparing workspace checkpoint...":
+            return CoreL10n.t("正在准备工作区检查点…")
+        case "waiting for model response…", "waiting for model response...":
+            return CoreL10n.t("正在等待模型响应…")
+        case "starting…", "starting...":
+            return CoreL10n.t("正在启动…")
         case "thinking…", "thinking...":
             return CoreL10n.t("思考中…")
         case "planning…", "planning...":

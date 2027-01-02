@@ -243,6 +243,7 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	}
 	cs.lockOnDisconnect.Store(!cs.isNonDesktopMode() && requestedPerms.Keyboard && initLock)
 	cs.permissions = requestedPerms
+	cs.applyAgentReconnectFromParams(params)
 	cs.initDesktopBitmap()
 	if !cs.isNonDesktopMode() {
 		cs.initNativePresenterBridge()
@@ -252,8 +253,10 @@ func (a *app) startSessionInTab(params sessionStartParams) {
 	a.sessionAuthErr = ""
 	a.busy = false
 	a.status = "Session connecting"
-	a.addSessionTab(cs, params.replaceTabID)
-	a.ensureSessionWindow("DeskPeer — " + device.Name)
+	wasActive := a.addSessionTab(cs, params.replaceTabID)
+	if wasActive && (params.agentReconnectAttempt == 0 || a.sessionWin.Load() == nil) {
+		a.ensureSessionWindow("DeskPeer — " + device.Name)
+	}
 
 	go a.dialSessionTab(connectCtx, connectCancel, cs, device, guestMode, guestLocalID, userID, sessionClient, sessionKind, requestedPerms, initialCodec, initialMonitor, pin, previewOwner, forceRelay, p2pOnly)
 }
@@ -279,6 +282,9 @@ func (a *app) dialSessionTab(
 	defer cancel()
 	failTab := func(err error) {
 		if cs.closed.Load() || a.quitting.Load() {
+			return
+		}
+		if cs.tryScheduleAgentAutoReconnect("dial failed") {
 			return
 		}
 		cs.failActiveSession(readableError(err), "Session failed")
@@ -451,6 +457,7 @@ func (a *app) dialSessionTab(
 		case webrtc.PeerConnectionStateConnected:
 			cs.connecting.Store(false)
 			cs.mediaConnected.Store(true)
+			cs.onAgentPeerConnected()
 			cs.stopNegotiationTimeout()
 			log.Printf("session %s media connected after %s", cs.id, time.Since(cs.startedAt))
 			go func() {
@@ -477,6 +484,9 @@ func (a *app) dialSessionTab(
 			cs.mediaConnected.Store(false)
 		case webrtc.PeerConnectionStateFailed:
 			cs.mediaConnected.Store(false)
+			if cs.tryScheduleAgentAutoReconnect("peer state failed") {
+				return
+			}
 			if cs.trySilentP2PRetry("peer state failed") {
 				return
 			}
@@ -492,6 +502,9 @@ func (a *app) dialSessionTab(
 			cs.failActiveSession(message, "Session failed")
 		case webrtc.PeerConnectionStateClosed:
 			cs.mediaConnected.Store(false)
+			if cs.tryScheduleAgentAutoReconnect("peer state closed") {
+				return
+			}
 			cs.endActiveSessionWithNotice(tr("Remote connection closed unexpectedly."), "Connection lost", "Connection lost")
 		}
 	})

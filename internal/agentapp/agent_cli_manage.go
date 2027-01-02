@@ -233,7 +233,9 @@ func (a *agent) revokeAgentSessionsForPolicyChange(origin *liveSession, policy a
 	}
 	a.invalidateAllSessionsPolicyCheckCache()
 	ownerExpanded := agentcli.ExpandOwnerPolicyForHostDrives(policy, a.effectiveAgentNativeHome(), filetransfer.ListLocalDriveRoots())
+	a.purgeParkedPTYsForPolicyChange(policy, ownerExpanded.AllowedRoots, disabledAgentID, removedRoot)
 	a.ensureAgentTaskManager().CancelTasksForPolicyChange(policy, ownerExpanded.AllowedRoots, disabledAgentID, removedRoot)
+	a.ensureAgentCrewManager().CancelCrewsForPolicyChange(policy, ownerExpanded.AllowedRoots, disabledAgentID, removedRoot)
 
 	seen := make(map[*liveSession]struct{})
 	var targets []*liveSession

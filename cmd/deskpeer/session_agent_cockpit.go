@@ -274,6 +274,7 @@ func (cs *controllerSession) handleAgentCockpitCatalogLocked(cat *protocol.Agent
 		ck.tasks = append([]protocol.AgentTaskSummary(nil), cat.ActiveTasks...)
 	}
 	cs.handleAgentUpgradeCatalogLocked(cat)
+	cs.handleAgentCrewCatalogLocked(cat)
 }
 
 func (cs *controllerSession) handleAgentCockpitMessage(msg protocol.AgentMessage) bool {
@@ -310,6 +311,8 @@ func (cs *controllerSession) handleAgentCockpitMessage(msg protocol.AgentMessage
 		cs.handleReviewResult(msg)
 	case protocol.AgentMsgHostBrowseResult:
 		cs.handleHostBrowseResult(msg)
+	case protocol.AgentMsgCrewSnapshot, protocol.AgentMsgCrewListResult:
+		return cs.handleAgentCrewMessage(msg)
 	default:
 		return cs.handleAgentUpgradeMessage(msg)
 	}
@@ -610,7 +613,29 @@ func (cs *controllerSession) handleTaskListResult(msg protocol.AgentMessage) {
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
 	ck.tasksLoading = false
+	prevActiveByID := make(map[string]bool, len(ck.tasks))
+	for _, old := range ck.tasks {
+		if isActiveAgentTaskStatus(old.Status) {
+			prevActiveByID[old.TaskID] = true
+		}
+	}
+	for _, incoming := range msg.Tasks {
+		if !isNonWorkerAgentTask(incoming) {
+			continue
+		}
+		wasActive := prevActiveByID[incoming.TaskID]
+		if !wasActive {
+			if bg := as.findBackgroundRunLocked(incoming.RunID, incoming.TaskID); bg != nil && !bg.finished {
+				wasActive = true
+			}
+		}
+		if wasActive && !isActiveAgentTaskStatus(incoming.Status) &&
+			!strings.EqualFold(strings.TrimSpace(incoming.Status), protocol.AgentTaskStatusCancelled) {
+			as.markConversationUnreadDoneLocked(incoming.ConversationID)
+		}
+	}
 	ck.tasks = append([]protocol.AgentTaskSummary(nil), msg.Tasks...)
+	as.syncActiveConversationsIntoRecentSessionsLocked()
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }
@@ -637,11 +662,31 @@ func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 	sameConv := prevConvID != "" && nextConvID != "" && prevConvID == nextConvID
 	hasTargetMsg := (targetRunID != "" && as.findMessageByRunLocked(targetRunID) != nil) ||
 		(targetTaskID != "" && as.findMessageByRunLocked(targetTaskID) != nil)
+	if msg.Task != nil &&
+		(as.isRunDiscardedLocked(targetRunID) || as.isRunDiscardedLocked(targetTaskID)) &&
+		prevTaskID != targetTaskID &&
+		(nextConvID == "" || prevConvID != nextConvID) {
+		upsertTaskLocked(ck, *msg.Task)
+		as.upsertRecentSessionFromTaskLocked(*msg.Task)
+		if msg.LastSeq > 0 && targetTaskID != "" {
+			ck.taskSeqs[targetTaskID] = msg.LastSeq
+		}
+		as.mu.Unlock()
+		cs.updateSessionUI(func() {})
+		return
+	}
 	if as.activeRunID != "" && as.activeRunID != targetRunID && as.activeRunID != targetTaskID {
-		_ = as.discardActiveRunLocked()
+		as.detachActiveRunForNavigationLocked()
+	}
+	if sameConv && !hasTargetMsg && len(as.messages) > 0 {
+		last := as.messages[len(as.messages)-1]
+		if last != nil && last.runID == "" && last.role == "assistant" && (last.id == "hist-live" || last.streaming) {
+			as.messages = as.messages[:len(as.messages)-1]
+		}
 	}
 	as.settleExternalLiveHistoryLocked()
-	if !sameTask && !sameConv && !hasTargetMsg {
+	keepExisting := sameConv || hasTargetMsg || (sameTask && prevConvID == "" && nextConvID == "")
+	if !keepExisting {
 		as.discardVisibleRunsLocked()
 		as.messages = nil
 		as.historyLoadReqID = ""
@@ -662,9 +707,11 @@ func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 		ck.activeTaskID = targetTaskID
 	}
 	if msg.Task != nil {
+		effRunID := nonEmptyString(targetRunID, strings.TrimSpace(msg.Task.TaskID))
 		delete(as.discardedRuns, strings.TrimSpace(msg.Task.TaskID))
 		delete(as.discardedRuns, targetRunID)
 		upsertTaskLocked(ck, *msg.Task)
+		as.upsertRecentSessionFromTaskLocked(*msg.Task)
 		ck.activeTaskID = msg.Task.TaskID
 		if msg.Task.Cwd != "" {
 			as.currentCwd = msg.Task.Cwd
@@ -674,27 +721,26 @@ func (cs *controllerSession) handleTaskSubscribed(msg protocol.AgentMessage) {
 		}
 		if msg.Task.ConversationID != "" {
 			as.conversationID = msg.Task.ConversationID
+			as.clearConversationUnreadDoneLocked(msg.Task.ConversationID)
 		} else if !sameTask && !sameConv && !hasTargetMsg {
 			as.conversationID = ""
 		}
-		if msg.Task.RunID != "" && (msg.Task.Status == protocol.AgentTaskStatusRunning ||
-			msg.Task.Status == protocol.AgentTaskStatusAwaitingApproval ||
-			msg.Task.Status == protocol.AgentTaskStatusAwaitingInput) {
-			as.activeRunID = msg.Task.RunID
+		cs.reconcileSubscribedTaskBubblesLocked(as, *msg.Task)
+		if effRunID != "" && isActiveAgentTaskStatus(msg.Task.Status) {
+			as.activeRunID = effRunID
+			as.statusBanner = ""
 			cs.startAgentElapsedTickerLocked(as)
 		} else {
 			as.activeRunID = ""
 			as.stopElapsedTickerLocked()
 		}
 		if msg.Task.PendingApproval != nil {
-			runID := nonEmptyString(strings.TrimSpace(msg.Task.RunID), msg.Task.TaskID)
-			m := as.ensureAssistantMessageLocked(runID)
-			upsertMessageApprovalLocked(m, approvalStateFromProtocol(msg.Task.TaskID, runID, msg.Task.PendingApproval))
+			m := as.ensureAssistantMessageLocked(effRunID)
+			upsertMessageApprovalLocked(m, approvalStateFromProtocol(msg.Task.TaskID, effRunID, msg.Task.PendingApproval))
 		}
 		if msg.Task.PendingQuestion != nil {
-			runID := nonEmptyString(strings.TrimSpace(msg.Task.RunID), msg.Task.TaskID)
-			m := as.ensureAssistantMessageLocked(runID)
-			upsertMessageQuestionLocked(m, questionStateFromProtocol(msg.Task.TaskID, runID, msg.Task.PendingQuestion))
+			m := as.ensureAssistantMessageLocked(effRunID)
+			upsertMessageQuestionLocked(m, questionStateFromProtocol(msg.Task.TaskID, effRunID, msg.Task.PendingQuestion))
 		}
 	}
 	if msg.LastSeq > 0 && msg.TaskID != "" {
@@ -712,9 +758,42 @@ func (cs *controllerSession) handleTaskUpdate(msg protocol.AgentMessage) {
 	as := cs.ensureAgentState()
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
-	upsertTaskLocked(ck, *msg.Task)
-	if msg.Task.LastSeq > 0 {
-		ck.taskSeqs[msg.Task.TaskID] = msg.Task.LastSeq
+	t := *msg.Task
+	if isNonWorkerAgentTask(t) && !isActiveAgentTaskStatus(t.Status) &&
+		!strings.EqualFold(strings.TrimSpace(t.Status), protocol.AgentTaskStatusCancelled) {
+		wasActive := false
+		for _, old := range ck.tasks {
+			if old.TaskID == t.TaskID && isActiveAgentTaskStatus(old.Status) {
+				wasActive = true
+				break
+			}
+		}
+		if !wasActive {
+			if bg := as.findBackgroundRunLocked(t.RunID, t.TaskID); bg != nil && !bg.finished {
+				wasActive = true
+			}
+		}
+		if wasActive {
+			cid := strings.TrimSpace(t.ConversationID)
+			if cid == "" {
+				if bg := as.findBackgroundRunLocked(t.RunID, t.TaskID); bg != nil {
+					cid = strings.TrimSpace(bg.conversationID)
+				}
+			}
+			as.markConversationUnreadDoneLocked(cid)
+		}
+	}
+	upsertTaskLocked(ck, t)
+	as.upsertRecentSessionFromTaskLocked(t)
+	if cid := strings.TrimSpace(t.ConversationID); cid != "" &&
+		as.conversationID == "" &&
+		as.activeRunID != "" &&
+		(t.RunID == as.activeRunID || t.TaskID == ck.activeTaskID) {
+		as.conversationID = cid
+		as.clearConversationUnreadDoneLocked(cid)
+	}
+	if t.LastSeq > 0 {
+		ck.taskSeqs[t.TaskID] = t.LastSeq
 	}
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
@@ -743,16 +822,19 @@ func (cs *controllerSession) handleHandoffResult(msg protocol.AgentMessage) {
 		runID = strings.TrimSpace(msg.TaskID)
 	}
 	if runID != "" {
+		handoffPrompt := nonEmptyString(strings.TrimSpace(msg.Prompt), tr("Handoff task started"))
+		agentID, agentName := as.currentAgentIdentityLocked()
+		startedAt := time.Now()
 		as.settleExternalLiveHistoryLocked()
 		as.activeRunID = runID
+		as.rememberRunMetadataLocked(runID, nonEmptyString(ck.activeTaskID, runID), agentID, agentName, as.currentCwd, as.conversationID, handoffPrompt, nil, startedAt)
 		as.msgSeq++
 		as.messages = append(as.messages, &agentChatMessage{
 			id:    fmt.Sprintf("u-%d", as.msgSeq),
 			runID: runID,
 			role:  "user",
-			text:  nonEmptyString(strings.TrimSpace(msg.Prompt), tr("Handoff task started")),
+			text:  handoffPrompt,
 		})
-		agentID, agentName := as.currentAgentIdentityLocked()
 		as.msgSeq++
 		as.messages = append(as.messages, &agentChatMessage{
 			id:            fmt.Sprintf("a-%d", as.msgSeq),
@@ -763,7 +845,7 @@ func (cs *controllerSession) handleHandoffResult(msg protocol.AgentMessage) {
 			toolsExpanded: true,
 			streaming:     true,
 			activePhase:   "starting",
-			startedAt:     time.Now(),
+			startedAt:     startedAt,
 		})
 		as.chatScrollSeq++
 		as.chatForceScrollBottom = true

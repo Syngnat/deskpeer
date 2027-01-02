@@ -145,6 +145,9 @@ data class SessionUiState(
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
     val filesMode: Boolean = false,
+    val everConnected: Boolean = false,
+    val remoteExplicitlyEnded: Boolean = false,
+    val reconnectingAgent: Boolean = false,
     val terminalLines: List<String> = emptyList(),
     val terminalShell: String = "",
     val terminalRequestId: String = "",
@@ -186,6 +189,7 @@ data class SessionChromeState(
     val agentMode: Boolean = false,
     val shellMode: Boolean = false,
     val filesMode: Boolean = false,
+    val reconnectingAgent: Boolean = false,
 )
 
 fun SessionUiState.toChromeState() = SessionChromeState(
@@ -212,6 +216,7 @@ fun SessionUiState.toChromeState() = SessionChromeState(
     agentMode = agentMode,
     shellMode = shellMode,
     filesMode = filesMode,
+    reconnectingAgent = reconnectingAgent,
 )
 
 class SessionEngine(
@@ -236,9 +241,11 @@ class SessionEngine(
     private val cachedTurnProbes: List<TurnNodeProbeResult> = emptyList(),
     private val turnProbesFresh: Boolean = false,
     private val initialAgentSnapshot: AgentSessionSnapshot? = null,
+    private val initialAgentPersistedSession: AgentPersistedSession? = null,
     private val initialTerminalShellId: String? = null,
     private val initialCwd: String? = null,
     private val onAgentApprovalRequested: ((top.syngnat.deskpeer.core.model.AgentApprovalRequest) -> Unit)? = null,
+    private val onAgentContextChanged: ((AgentPersistedSession) -> Unit)? = null,
     private val onTurnNodesDiscovered: ((List<TurnNodeInfo>, List<TurnNodeProbeResult>?, String) -> Unit)? = null,
 ) {
     private val appContext = context.applicationContext
@@ -248,6 +255,8 @@ class SessionEngine(
         Thread(r, "deskpeer-webrtc").apply { isDaemon = true }
     }
     private val closed = AtomicBoolean(false)
+    private val userInitiatedClose = AtomicBoolean(false)
+    private val preserveAgentCacheOnClose = AtomicBoolean(false)
     private val fatalHandled = AtomicBoolean(false)
     private val factoryDisposed = AtomicBoolean(false)
     private val sessionId = Wire.newId()
@@ -276,6 +285,7 @@ class SessionEngine(
             agentMode = isAgentRequested,
             shellMode = isShellRequested,
             filesMode = isFilesRequested,
+            reconnectingAgent = isAgentRequested && initialAgentSnapshot != null,
             terminalShellId = initialTerminalShellId?.trim().orEmpty(),
         ),
     )
@@ -432,8 +442,10 @@ class SessionEngine(
         sendRaw = ::sendAgentRaw,
         postDelayedMain = { delayMs, block -> mainHandler.postDelayed(block, delayMs) },
         initialSnapshot = initialAgentSnapshot,
+        initialPersistedSession = initialAgentPersistedSession,
         genericErrorMessage = { appContext.getString(R.string.agent_error_generic) },
         channelClosedErrorMessage = { appContext.getString(R.string.agent_error_channel_closed) },
+        reconnectingStatusMessage = { appContext.getString(R.string.agent_status_reconnecting_task) },
         promptTooLargeErrorMessage = { appContext.getString(R.string.agent_error_prompt_too_large) },
         workspaceRequiredErrorMessage = { appContext.getString(R.string.agent_error_workspace_required) },
         agentUnavailableErrorMessage = { appContext.getString(R.string.agent_error_agent_unavailable) },
@@ -443,6 +455,7 @@ class SessionEngine(
         agentBufferedAmount = { agentBufferedAmount },
         resolveErrorCode = { code -> agentErrorStringRes(code)?.let { appContext.getString(it) } },
         onApprovalRequested = onAgentApprovalRequested,
+        onSessionContextChanged = onAgentContextChanged,
     )
     val agentState: StateFlow<AgentSessionState>
         get() = agentController.state
@@ -1048,8 +1061,12 @@ class SessionEngine(
         taskId: String? = null,
         runId: String? = null,
     ): Boolean = agentController.sendQuestionAnswer(questionId, answers, cancelled, taskId, runId)
-    fun requestAgentGitDiff(path: String? = null, checkpointId: String? = null): Boolean =
-        agentController.requestGitDiff(path, checkpointId)
+    fun requestAgentGitDiff(
+        path: String? = null,
+        checkpointId: String? = null,
+        cwdOverride: String? = null,
+    ): Boolean = agentController.requestGitDiff(path, checkpointId, cwdOverride)
+    fun clearAgentGitDiffOverride() = agentController.clearGitDiffOverride()
     fun revertAgentGitFile(path: String, checkpointId: String? = null): Boolean =
         agentController.revertGitFile(path, checkpointId)
     fun rollbackAgentCheckpoint(checkpointId: String): Boolean =
@@ -1107,15 +1124,53 @@ class SessionEngine(
     fun deleteAgentSession(item: top.syngnat.deskpeer.core.model.AgentHistoryItem): Boolean =
         agentController.deleteSession(item)
     fun formatAgentTranscriptMarkdown(): String = agentController.formatTranscriptMarkdown()
+    fun setAgentCrewModeEnabled(enabled: Boolean) = agentController.setCrewModeEnabled(enabled)
+    fun setAgentCrewAllowedAgents(agentIds: List<String>) = agentController.setCrewAllowedAgents(agentIds)
+    fun toggleAgentCrewAllowedAgent(agentId: String) = agentController.toggleCrewAllowedAgent(agentId)
+    fun setAgentCrewMaxParallel(maxParallel: Int) = agentController.setCrewMaxParallel(maxParallel)
+    fun setAgentCrewSheetOpen(open: Boolean) = agentController.setCrewSheetOpen(open)
+    fun setAgentCrewSteerTarget(dispatchId: String?, interrupt: Boolean = true) =
+        agentController.setSteerTarget(dispatchId, interrupt)
+    fun selectActiveAgentCrew(crewId: String) = agentController.selectActiveCrew(crewId)
+    fun dismissFinishedAgentCrew() = agentController.dismissFinishedCrew()
+    fun requestAgentCrewList(): Boolean = agentController.requestCrewList()
+    fun startAgentCrew(prompt: String, allowedAgents: List<String>? = null, maxParallel: Int? = null): Boolean =
+        agentController.startCrew(prompt, allowedAgents, maxParallel)
+    fun sendAgentCrewAction(crewAction: String, crewId: String? = null, dispatchId: String? = null): Boolean =
+        agentController.sendCrewAction(crewAction, crewId, dispatchId)
+    fun confirmOrArmAgentCrewAction(
+        crewAction: String,
+        crewId: String? = null,
+        dispatchId: String? = null,
+    ): Boolean = agentController.confirmOrArmCrewAction(crewAction, crewId, dispatchId)
+    fun sendAgentCrewMessage(
+        prompt: String,
+        dispatchId: String? = null,
+        interrupt: Boolean = true,
+        crewId: String? = null,
+    ): Boolean = agentController.sendCrewMessage(prompt, dispatchId, interrupt, crewId)
+    fun resolveAgentCrewGate(gateId: String, resolution: String, crewId: String? = null): Boolean =
+        agentController.resolveCrewGate(gateId, resolution, crewId)
+    fun inspectAgentCrewWorkerStream(worker: top.syngnat.deskpeer.core.model.AgentCrewWorker): Boolean =
+        agentController.inspectCrewWorkerStream(worker)
+    fun inspectAgentCrewCoordinatorStream(): Boolean = agentController.inspectCrewCoordinatorStream()
 
     fun close(userInitiated: Boolean = true, preserveAgentCache: Boolean = false) {
         if (!closed.compareAndSet(false, true)) return
+        userInitiatedClose.set(userInitiated)
+        preserveAgentCacheOnClose.set(preserveAgentCache)
         if (!preserveAgentCache) {
             AgentAttachmentPreviewStore.clear()
         }
         val current = stateFlow.value
         if (userInitiated && current.phase != SessionPhase.ERROR) {
-            stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_disconnected)) }
+            stateFlow.update {
+                it.copy(
+                    phase = SessionPhase.ENDED,
+                    reconnectingAgent = false,
+                    statusDetail = appContext.getString(R.string.session_status_disconnected),
+                )
+            }
         }
         val socket = synchronized(lock) {
             initialSettingsJob?.cancel()
@@ -1175,8 +1230,9 @@ class SessionEngine(
         try {
             webrtcExecutor.execute {
                 if (agentMode) {
+                    val shouldClosePty = userInitiatedClose.get() && !preserveAgentCacheOnClose.get()
                     val ac = agentChannel
-                    val closeBytes = agentController.buildClosePtyFrameIfOpen()
+                    val closeBytes = if (shouldClosePty) agentController.buildClosePtyFrameIfOpen() else null
                     if (ac != null && closeBytes != null && ac.state() == DataChannel.State.OPEN) {
                         runCatching { ac.send(DataChannel.Buffer(ByteBuffer.wrap(closeBytes), false)) }
                     }
@@ -1407,6 +1463,8 @@ class SessionEngine(
                     stateFlow.update {
                         it.copy(
                             phase = SessionPhase.ENDED,
+                            remoteExplicitlyEnded = true,
+                            reconnectingAgent = false,
                             statusDetail = appContext.getString(R.string.session_status_remote_closed),
                         )
                     }
@@ -1490,6 +1548,7 @@ class SessionEngine(
         fsChannel = null
         fsChannelOpen = false
         terminalController.onChannelClosed()
+        agentController.onChannelClosed()
         fileManagerController.onFsChannelClosed()
         fileManagerController.onFilesChannelClosed()
         pointerReady = false
@@ -1727,6 +1786,13 @@ class SessionEngine(
                     agentController.onChannelOpen()
                 } else {
                     agentController.onChannelClosed()
+                    val dcClosed = runCatching { active.state() == DataChannel.State.CLOSED }.getOrDefault(false)
+                    if (dcClosed && !closed.get() && agentMode && everConnected.get()) {
+                        val msg = appContext.getString(
+                            if (forceTurn) R.string.session_error_webrtc_failed else R.string.session_error_p2p_failed,
+                        )
+                        failMessage(msg, canRetryWithTurn = !forceTurn)
+                    }
                 }
             }
             Wire.CHANNEL_FILES -> {
@@ -3341,6 +3407,8 @@ class SessionEngine(
                     stateFlow.update {
                         it.copy(
                             phase = SessionPhase.CONNECTED,
+                            everConnected = true,
+                            reconnectingAgent = false,
                             statusDetail = appContext.getString(R.string.session_status_connected),
                             warning = if (stickyWarning) stickyWarningMessage else null,
                         )
@@ -3400,7 +3468,14 @@ class SessionEngine(
                         return
                     }
                     if (!closed.get() && stateFlow.value.phase != SessionPhase.ERROR) {
-                        stateFlow.update { it.copy(phase = SessionPhase.ENDED, statusDetail = appContext.getString(R.string.session_status_closed)) }
+                        stateFlow.update {
+                            it.copy(
+                                phase = SessionPhase.ENDED,
+                                everConnected = everConnected.get(),
+                                reconnectingAgent = false,
+                                statusDetail = appContext.getString(R.string.session_status_closed),
+                            )
+                        }
                     }
                 }
                 else -> Unit
@@ -3556,6 +3631,8 @@ class SessionEngine(
                 phase = SessionPhase.ERROR,
                 error = message,
                 statusDetail = message,
+                everConnected = everConnected.get(),
+                reconnectingAgent = false,
                 canRetryWithTurn = canRetryWithTurn,
                 canAutoRetryP2P = allowAutoRetryP2P,
             )

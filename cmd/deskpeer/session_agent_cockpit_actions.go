@@ -335,10 +335,12 @@ func (cs *controllerSession) dismissAgentComposerMenus() {
 	}
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
-	changed := ck.slashMenuOpen || ck.atMenuOpen || as.modelPickerOpen || as.effortPickerOpen
+	cr := as.ensureCrewLocked()
+	changed := ck.slashMenuOpen || ck.atMenuOpen || as.modelPickerOpen || as.effortPickerOpen || cr.poolOpen
 	ck.slashMenuOpen = false
 	ck.atMenuOpen = false
 	ck.activeMenuIdx = 0
+	cr.poolOpen = false
 	as.modelPickerOpen = false
 	as.modelQuery = ""
 	as.effortPickerOpen = false
@@ -383,10 +385,17 @@ func (cs *controllerSession) selectAgentSlashCommand(cmd string) {
 			}
 			as.mu.Lock()
 			as.draft = trimmed + " "
+			if strings.EqualFold(trimmed, "/crew") {
+				cr := as.ensureCrewLocked()
+				if !as.catalogLoaded || cr.supportsCrew {
+					cr.modeEnabled = true
+				}
+			}
 			ck := as.ensureCockpitLocked()
 			ck.slashMenuOpen = false
 			ck.activeMenuIdx = 0
 			as.composerFocusPending = true
+			as.composerSyncPending = true
 			as.mu.Unlock()
 			cs.updateSessionUI(func() {})
 		}
@@ -398,6 +407,7 @@ func (cs *controllerSession) selectAgentSlashCommand(cmd string) {
 		ck := as.ensureCockpitLocked()
 		ck.slashMenuOpen = false
 		ck.activeMenuIdx = 0
+		as.composerSyncPending = true
 		as.mu.Unlock()
 	}
 	switch c {
@@ -430,6 +440,7 @@ func (cs *controllerSession) selectAgentAtFile(path string) {
 	ck.atQuery = ""
 	ck.activeMenuIdx = 0
 	as.composerFocusPending = true
+	as.composerSyncPending = true
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }
@@ -792,12 +803,71 @@ func (cs *controllerSession) subscribeAgentTask(taskID string) {
 	}
 	as.mu.Lock()
 	ck := as.ensureCockpitLocked()
+	var matchedTask *protocol.AgentTaskSummary
+	var targetRunID string
+	for i := range ck.tasks {
+		if ck.tasks[i].TaskID == tid {
+			cp := ck.tasks[i]
+			matchedTask = &cp
+			targetRunID = strings.TrimSpace(cp.RunID)
+			break
+		}
+	}
+	bg := as.findBackgroundRunLocked(tid, tid)
+	if targetRunID == "" && bg != nil {
+		targetRunID = strings.TrimSpace(bg.runID)
+	}
+	if ck.activeTaskID != tid && !as.isCrewWorkerTaskLocked(tid, matchedTask) {
+		var taskConvID, taskAgentID, taskCwd, taskTitle string
+		var taskUpdatedAt int64
+		if matchedTask != nil {
+			taskConvID = strings.TrimSpace(matchedTask.ConversationID)
+			taskAgentID = strings.TrimSpace(matchedTask.AgentID)
+			taskCwd = strings.TrimSpace(matchedTask.Cwd)
+			taskTitle = cleanTaskPromptTitle(matchedTask.Title)
+			taskUpdatedAt = matchedTask.UpdatedAt
+		}
+		if bg != nil {
+			if taskConvID == "" {
+				taskConvID = strings.TrimSpace(bg.conversationID)
+			}
+			if taskAgentID == "" {
+				taskAgentID = strings.TrimSpace(bg.agentID)
+			}
+			if taskCwd == "" {
+				taskCwd = strings.TrimSpace(bg.cwd)
+			}
+			if strings.TrimSpace(bg.prompt) != "" {
+				taskTitle = bg.prompt
+			}
+		}
+		if taskConvID != "" {
+			as.upsertRecentSessionFromActivityLocked(taskAgentID, taskCwd, taskConvID, taskTitle, taskUpdatedAt)
+			ck.tasksOpen = false
+			as.mu.Unlock()
+			cs.selectAgentHistoryFor(taskAgentID, taskConvID)
+			as.mu.Lock()
+			if ck2 := as.ensureCockpitLocked(); ck2.activeTaskID == "" && as.conversationID == taskConvID {
+				ck2.activeTaskID = tid
+			}
+			as.mu.Unlock()
+			return
+		}
+	}
 	var sinceSeq int64
 	if ck.activeTaskID == tid {
 		sinceSeq = ck.taskSeqs[tid]
 	} else {
 		delete(ck.taskSeqs, tid)
+		if as.activeRunID != "" && as.activeRunID != tid && (targetRunID == "" || as.activeRunID != targetRunID) {
+			as.detachActiveRunForNavigationLocked()
+		}
 	}
+	delete(as.discardedRuns, tid)
+	if targetRunID != "" {
+		delete(as.discardedRuns, targetRunID)
+	}
+	ck.activeTaskID = tid
 	ck.tasksOpen = false
 	as.mu.Unlock()
 	if err := cs.sendAgentMsg(protocol.AgentMessage{

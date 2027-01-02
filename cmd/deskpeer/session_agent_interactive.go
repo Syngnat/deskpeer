@@ -313,6 +313,7 @@ func (cs *controllerSession) submitApprovalDecisionOption(taskID, runID, approva
 	for _, m := range as.messages {
 		resolveMessageApprovalLocked(m, aid, dec, optID)
 	}
+	as.resolveCrewWorkerApprovalLocked(aid, dec, optID)
 	as.mu.Unlock()
 	cs.updateSessionUI(func() {})
 }
@@ -509,5 +510,5 @@ func findPendingQuestionLocked(as *sessionAgentState, questionID string) *uibrid
 			}
 		}
 	}
-	return nil
+	return as.findCrewWorkerPendingQuestionLocked(questionID)
 }
