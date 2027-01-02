@@ -2045,7 +2045,7 @@ final class AppViewModel: ObservableObject {
     private var hasTurnRelayAvailable: Bool {
         let mode = customIce.mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if mode == CustomIceRequest.modeCustomOnly {
-            return !customIce.nodes.isEmpty
+            return !customIce.turnNodes.isEmpty
         }
         return true
     }
